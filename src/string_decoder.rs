@@ -1,4 +1,3 @@
-use std::fmt::Write;
 pub struct NativeDecoder {
     encoding: String,
     carry: Vec<u8>,
@@ -57,7 +56,9 @@ pub(crate) fn decode(data: &[u8], encoding: &str) -> String {
         "hex" => {
             let mut out = String::with_capacity(data.len() * 2);
             for b in data {
-                let _ = write!(out, "{b:02x}");
+                const HEX: &[u8] = b"0123456789abcdef";
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 15) as usize] as char);
             }
             out
         }

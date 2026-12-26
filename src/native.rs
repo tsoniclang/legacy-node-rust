@@ -5,4 +5,4 @@
 #[path = "buffer.rs"] pub mod buffer;
 #[path = "string_decoder.rs"] pub mod string_decoder;
 #[path = "text/join.rs"] pub mod text_join;
-#[path = "text/base64.rs"] mod text_base64;
+#[path = "text/base64.rs"] pub mod text_base64;

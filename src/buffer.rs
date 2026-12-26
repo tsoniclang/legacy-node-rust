@@ -11,17 +11,35 @@ pub fn isAsciiBytes(data: &[u8]) -> bool {
 pub fn isUtf8Bytes(data: &[u8]) -> bool {
     str::from_utf8(data).is_ok()
 }
-fn name(s: &str) -> String {
-    match s.to_ascii_lowercase().as_str() {
-        "utf-8" => "utf8",
-        "utf-16le" | "ucs2" | "ucs-2" => "utf16le",
-        "binary" => "latin1",
-        v => v,
+fn name(s: &str) -> &'static str {
+    for label in [
+        "utf8",
+        "utf16le",
+        "ascii",
+        "latin1",
+        "hex",
+        "base64",
+        "base64url",
+    ] {
+        if s.eq_ignore_ascii_case(label) {
+            return label;
+        }
     }
-    .into()
+    if s.eq_ignore_ascii_case("utf-8") {
+        "utf8"
+    } else if ["utf-16le", "ucs2", "ucs-2"]
+        .iter()
+        .any(|v| s.eq_ignore_ascii_case(v))
+    {
+        "utf16le"
+    } else if s.eq_ignore_ascii_case("binary") {
+        "latin1"
+    } else {
+        ""
+    }
 }
 pub fn byteLengthText(text: &str, encoding: &str) -> u32 {
-    (match name(encoding).as_str() {
+    (match name(encoding) {
         "ascii" | "latin1" => text.chars().count(),
         "utf16le" => text.encode_utf16().count() * 2,
         "hex" => text.len() / 2,
@@ -88,10 +106,10 @@ pub fn transcodeBytes(data: &[u8], source: &str, destination: &str) -> io::Resul
     let from = name(source);
     let to = name(destination);
     let valid = ["utf8", "utf16le", "ascii", "latin1"];
-    if !valid.contains(&from.as_str()) || !valid.contains(&to.as_str()) {
+    if !valid.contains(&from) || !valid.contains(&to) {
         return Err(invalid("U_ILLEGAL_ARGUMENT_ERROR: unsupported transcoding"));
     }
-    let text = match from.as_str() {
+    let text = match from {
         "utf8" if to == "utf16le" => str::from_utf8(data)
             .map_err(|_| invalid("U_INVALID_CHAR_FOUND: invalid UTF-8 source"))?
             .to_owned(),
@@ -133,5 +151,5 @@ pub fn transcodeBytes(data: &[u8], source: &str, destination: &str) -> io::Resul
             .map(|c| if c as u32 > max { b'?' } else { c as u8 })
             .collect());
     }
-    Ok(encodeText(&text, &to))
+    Ok(encodeText(&text, to))
 }
