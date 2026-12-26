@@ -163,8 +163,13 @@ fn server_address(entry: &str) -> io::Result<String> {
             tail.strip_prefix(':').ok_or_else(invalid_server)?
         };
         (host, port)
-    } else if entry.matches(':').count() == 1 {
-        entry.split_once(':').unwrap()
+    } else if let Some((host, port)) = entry.split_once(':')
+        && !port.contains(':')
+    {
+        if port.is_empty() {
+            return Err(invalid_server());
+        }
+        (host, port)
     } else {
         (entry, "")
     };
