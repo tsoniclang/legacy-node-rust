@@ -62,6 +62,13 @@ fn search(p: &Plan, path: &str) -> Result<Child> {
     if p.file.contains('/') {
         return spawn(p, p.file.as_ref());
     }
+    // PATH search ignores non-directory entries, but a non-directory
+    // working directory prevents every candidate from starting.
+    if let Some(cwd) = &p.cwd
+        && !std::fs::metadata(cwd)?.is_dir()
+    {
+        return Err(Error::from_raw_os_error(libc::ENOTDIR));
+    }
     let mut denied = None;
     for dir in std::env::split_paths(path) {
         let file = if dir.as_os_str().is_empty() {

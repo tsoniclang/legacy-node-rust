@@ -73,6 +73,7 @@ pub fn useEnvironment(p: &NativePlan, values: &[Text]) -> Result<()> {
     p.0.borrow_mut().env = Some(entries);
     Ok(())
 }
+#[cfg(feature = "worker_threads")]
 pub(crate) fn inherit(p: &NativePlan, fd: OwnedFd) {
     p.0.borrow_mut().channel = Some(fd)
 }
@@ -240,6 +241,7 @@ pub fn collectSync(h: &NativeChild, data: &[u8], timeout: u32) -> Result<()> {
     }
     result
 }
+#[cfg(feature = "worker_threads")]
 pub(crate) fn terminate(h: &NativeChild) -> Result<()> {
     if let Some(fd) = &h.0.borrow().monitor {
         let _ = wait::interrupt(fd.as_raw_fd());

@@ -152,15 +152,48 @@ pub fn resolverSetLocalAddressNative(
 fn invalid_server() -> io::Error {
     io::Error::other("ERR_INVALID_IP_ADDRESS: Invalid DNS server address")
 }
-pub fn resolverSetServersNative(r: &ResolverRef, servers: &[tsonic_runtime::Text]) -> io::Result<()> {
-    if servers
-        .iter()
-        .any(|s| s.is_empty() || s.contains([',', '\0']))
-    {
+// c-ares accepts lists, URI schemes and abbreviated IPv4. A public entry
+// denotes one IP literal with an optional port, checked before installation.
+fn server_address(entry: &str) -> io::Result<String> {
+    let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']').ok_or_else(invalid_server)?;
+        let port = if tail.is_empty() {
+            ""
+        } else {
+            tail.strip_prefix(':').ok_or_else(invalid_server)?
+        };
+        (host, port)
+    } else if entry.matches(':').count() == 1 {
+        entry.split_once(':').unwrap()
+    } else {
+        (entry, "")
+    };
+    let host = match host.split_once('%') {
+        Some((ip, zone)) if ip.parse::<Ipv6Addr>().is_ok() && !zone.is_empty()
+            && zone.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => ip,
+        _ => host,
+    };
+    let ip = host.parse::<IpAddr>().map_err(|_| invalid_server())?;
+    if port.is_empty() {
+        return Ok(ip.to_string());
+    }
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid_server());
     }
+    let port = port.parse::<u16>().map_err(|_| io::Error::other(
+        "ERR_SOCKET_BAD_PORT: DNS server port must be in the range 0 to 65535"
+    ))?;
+    if port == 0 || port == 53 {
+        return Ok(ip.to_string());
+    }
+    Ok(std::net::SocketAddr::new(ip, port).to_string())
+}
 
-    let servers: Vec<_> = servers.iter().map(ToString::to_string).collect();
+pub fn resolverSetServersNative(r: &ResolverRef, servers: &[tsonic_runtime::Text]) -> io::Result<()> {
+    let servers = servers
+        .iter()
+        .map(|s| server_address(s))
+        .collect::<io::Result<Vec<_>>>()?;
     let q = open(&r.0.borrow())?;
     q.0.channel
         .borrow_mut()
