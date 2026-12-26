@@ -1,0 +1,29 @@
+{
+    "programArguments": {
+        "fails": false,
+        "reenters": false,
+        "thread": "any",
+        "requires": "nothing",
+        "inputs": []
+    },
+    "endProgram": {
+        "fails": false,
+        "ends": false,
+        "reenters": true,
+        "thread": "program",
+        "requires": "nothing",
+        "inputs": [
+            {}
+        ]
+    },
+    "writeStream": {
+        "fails": true,
+        "reenters": false,
+        "thread": "program",
+        "requires": "nothing",
+        "inputs": [
+            {},
+            {}
+        ]
+    }
+}

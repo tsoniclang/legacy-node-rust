@@ -1,0 +1,15 @@
+{
+    "name": "node:",
+    "targets": [
+        "rust"
+    ],
+    "internal": [
+        "fs/options",
+        "fs/stats",
+        "path/glob",
+        "path/lexical",
+        "path/parts",
+        "path/win32root",
+        "system/context"
+    ]
+}
