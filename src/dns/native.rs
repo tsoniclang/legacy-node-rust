@@ -124,8 +124,9 @@ impl ResolverRef {
     }
     pub fn cancel(&self) {
         for q in self.0.borrow().active.iter().filter_map(Weak::upgrade) {
-            if q.answer.get().is_none() {
-                q.channel.borrow_mut().cancel();
+            // Channel::cancel closes watched sockets synchronously. Keep the
+            // channel alive until all racing wait registrations have retired.
+            if q.answer.set(Err(c_ares::Error::ECANCELLED)).is_ok() {
                 if let Some(s) = q.wake.take() {
                     nativeWake(&s)
                 }
@@ -260,6 +261,9 @@ pub fn readiness(
     })
 }
 pub fn advance(q: &Query, index: u32) {
+    if complete(q) {
+        return;
+    }
     let fd = if index == 0 {
         -1
     } else {
