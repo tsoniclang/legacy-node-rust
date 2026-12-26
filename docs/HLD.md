@@ -15,3 +15,21 @@ Use libc (MIT or Apache-2.0) for Unix operations absent from std. Each unsafe ca
 ## Timers
 
 The loop owns registrations. Handles share cancellation and reference state. A referenced timer alone does not keep the program alive. Intervals count undelivered ticks. The timer handle implementation is pinned to globals-rust.
+
+## Streams and file handles
+
+The source of a stream owns the file or a reference to a standard descriptor. An adoption tracks the reader, pending read and delivery of a chunk. Only the program thread changes stream state. A file job on the runtime pool owns its bytes and an Arc to the file. Closing the handle prevents new jobs. Jobs already using the file keep it alive through completion. Positional reads and writes do not change the common file offset.
+
+File promises and synchronous operations share the same Rust operations. A job copies borrowed paths before leaving the program thread. Directory listings use the same sort order for names and kinds. The watch implementation receives kernel events on each host.
+
+## Process environment
+
+system/environment.rs owns the environment for every library thread. Reads use std::env until the first successful mutation. That operation initializes a process-wide locked table from the host. All subsequent reads, child environments and executable path lookups use the table. No thread mutates the native environment.
+
+## Program hooks
+
+One dispatcher per program hook takes a snapshot of listener IDs and looks each up again before calling it. Detachment removes the registration immediately. Callback storage stays on the registering thread. Signal handlers only notify the program through a nonblocking Unix socket. The program restores each previous disposition after its last subscription. Each console holds counters, timers and depth in shared thread-local state.
+
+## File notifications
+
+Linux registers one inotify queue per watch and follows descendant directories for recursive watches. macOS uses kqueue vnode notifications for individual files and FSEvents for directories. A serial dispatch queue copies directory events to an inbox and wakes the program thread through a socket. The queue drains before the inbox is freed. Closing a watch interrupts a pending readiness wait before releasing its descriptor.

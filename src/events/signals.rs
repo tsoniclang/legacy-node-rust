@@ -1,0 +1,104 @@
+use crate::events_registry::Ticket;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io,
+    os::{fd::AsRawFd, unix::net::UnixDatagram},
+    sync::{
+        OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
+};
+use tsonic_runtime::{Failure, wait};
+struct Pipe {
+    rx: UnixDatagram,
+    _tx: UnixDatagram,
+}
+static PIPE: OnceLock<Pipe> = OnceLock::new();
+static OUT: AtomicI32 = AtomicI32::new(-1);
+thread_local! {static SIGNALS:RefCell<HashMap<i32,(usize,libc::sigaction)>>=RefCell::default();}
+extern "C" fn receive(number: i32) {
+    let b = number as u8;
+    // SAFETY: write is async-signal-safe, OUT names the process-lifetime nonblocking socket.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        let errno = libc::__errno_location();
+        #[cfg(target_os = "macos")]
+        let errno = libc::__error();
+        let saved = *errno;
+        libc::write(OUT.load(Ordering::Relaxed), (&b as *const u8).cast(), 1);
+        *errno = saved;
+    }
+}
+fn socket() -> io::Result<&'static UnixDatagram> {
+    if PIPE.get().is_none() {
+        let (rx, tx) = UnixDatagram::pair()?;
+        rx.set_nonblocking(true)?;
+        tx.set_nonblocking(true)?;
+        let _ = PIPE.set(Pipe { rx, _tx: tx });
+    }
+    let pipe = PIPE.get().unwrap();
+    OUT.store(pipe._tx.as_raw_fd(), Ordering::Relaxed);
+    Ok(&pipe.rx)
+}
+/// tsonic:loop
+pub fn prepareSignal(number: i32) -> io::Result<bool> {
+    socket()?;
+    SIGNALS.with_borrow_mut(|s| {
+        if let Some((count, _)) = s.get_mut(&number) {
+            *count += 1;
+            return Ok(false);
+        }
+        // SAFETY: zero initializes signal flags and mask storage. sigaction copies the handler and fills old.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            let mut old = std::mem::MaybeUninit::uninit();
+            libc::sigemptyset(&mut action.sa_mask);
+            action.sa_flags = libc::SA_RESTART;
+            action.sa_sigaction = receive as *const () as usize;
+            if libc::sigaction(number, &action, old.as_mut_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            s.insert(number, (1, old.assume_init()));
+        }
+        Ok(s.len() == 1)
+    })
+}
+pub(crate) fn release(n: i32) {
+    SIGNALS.with_borrow_mut(|s| {
+        if let Some((count, old)) = s.get_mut(&n) {
+            *count -= 1;
+            if *count != 0 {
+                return;
+            }
+            // SAFETY: old came from sigaction on this signal.
+            unsafe {
+                libc::sigaction(n, old, std::ptr::null_mut());
+            }
+            s.remove(&n);
+            if s.is_empty() {
+                if let Some(p) = PIPE.get() {
+                    let _ = wait::interrupt(p.rx.as_raw_fd());
+                }
+            }
+        }
+    })
+}
+pub fn nextSignal(_ticket: &Ticket) -> io::Result<i32> {
+    if SIGNALS.with_borrow(HashMap::is_empty) {
+        return Ok(-1);
+    }
+    let mut data = [0];
+    match socket()?.recv(&mut data) {
+        Ok(_) => Ok(data[0].into()),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+/// tsonic:loop
+pub async fn waitSignal(_ticket: &Ticket) -> Result<(), Failure> {
+    let fd = socket()
+        .map_err(|e| tsonic_runtime::fault::from_native(e, "signal"))?
+        .as_raw_fd();
+    wait::readable(fd)?.await
+}
