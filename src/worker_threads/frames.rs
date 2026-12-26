@@ -20,6 +20,7 @@ pub(super) struct Frame {
     rights: Vec<OwnedFd>,
 }
 const LIMIT: usize = 253;
+const CONTROL: usize = LIMIT + cfg!(target_os = "macos") as usize;
 const INPUT: u32 = u32::MAX;
 
 fn count(n: usize) -> Result<u32> {
@@ -92,8 +93,46 @@ impl Frame {
         Ok(())
     }
     fn send(&mut self, fd: &UnixStream) -> rustix::io::Result<usize> {
-        let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(LIMIT))];
-        let descriptors: Vec<_> = self.rights.iter().map(AsFd::as_fd).collect();
+        #[cfg(target_os = "macos")]
+        if !self.rights.is_empty() {
+            return self.send_with_receipt(fd);
+        }
+        self.send_group(fd, self.rights.iter().map(AsFd::as_fd).collect())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn send_with_receipt(&mut self, fd: &UnixStream) -> rustix::io::Result<usize> {
+        use std::{cell::Cell, rc::Rc};
+        let (reader, writer) =
+            std::io::pipe().map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
+        let retained = Rc::new(Cell::new(Vec::<OwnedFd>::new()));
+        let hold = retained.clone();
+        // Register before sendmsg so a registration failure cannot commit the
+        // transfer. The program thread cannot run this callback inside sendmsg.
+        let watch = tsonic_runtime::wait::watch(reader.as_raw_fd(), false, move || {
+            // Keep the original fd number live as well as the poller's duplicate.
+            let _reader = &reader;
+            drop(hold.take());
+            Ok(false)
+        })
+        .map_err(|_| Errno::IO)?;
+        let mut descriptors: Vec<_> = self.rights.iter().map(AsFd::as_fd).collect();
+        descriptors.push(writer.as_fd());
+        let sent = self.send_group(fd, descriptors);
+        if matches!(sent, Ok(n) if n > 0) {
+            retained.set(std::mem::take(&mut self.rights));
+        } else {
+            watch.cancel();
+        }
+        sent
+    }
+
+    fn send_group(
+        &self,
+        fd: &UnixStream,
+        descriptors: Vec<std::os::fd::BorrowedFd<'_>>,
+    ) -> rustix::io::Result<usize> {
+        let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(CONTROL))];
         let mut control = SendAncillaryBuffer::new(&mut buf);
         if !descriptors.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&descriptors)) {
             return Err(Errno::INVAL);
@@ -121,7 +160,7 @@ fn invalid_prefix() -> Error {
     Error::other("ERR_INVALID_TRANSFER_OBJECT: Invalid worker input prefix")
 }
 fn read(fd: &UnixStream, buf: &mut [u8], rights: &mut Vec<OwnedFd>) -> Result<Option<usize>> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(LIMIT))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(CONTROL))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     #[cfg(target_os = "linux")]
     let flags = RecvFlags::CMSG_CLOEXEC;
@@ -140,15 +179,29 @@ fn read(fd: &UnixStream, buf: &mut [u8], rights: &mut Vec<OwnedFd>) -> Result<Op
             "ERR_INVALID_TRANSFER_OBJECT: Truncated control data",
         ));
     }
+    let before = rights.len();
     for entry in control.drain() {
         if let RecvAncillaryMessage::ScmRights(fds) = entry {
             for item in fds {
-                if rights.len() >= LIMIT {
+                if rights.len() >= CONTROL {
                     return Err(Error::other("ERR_INVALID_TRANSFER_OBJECT: Extra port"));
                 }
                 #[cfg(target_os = "macos")]
                 rustix::io::fcntl_setfd(&item, rustix::io::FdFlags::CLOEXEC).map_err(host)?;
                 rights.push(item);
+            }
+        }
+    }
+    if rights.len() != before {
+        if before != 0 {
+            return Err(invalid_prefix());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // The last right is the receipt writer, never a payload port.
+            drop(rights.pop());
+            if rights.is_empty() {
+                return Err(invalid_prefix());
             }
         }
     }

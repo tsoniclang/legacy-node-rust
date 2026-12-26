@@ -44,7 +44,10 @@ The idna adapter uses ICU4X data and libraries under Unicode-3.0.
 
 ## DNS
 
-The c-ares crate (MIT) uses c-ares-sys (MIT) to link a system installation via pkg-config or build the bundled C library when unavailable. The record API requires c-ares 1.34 or newer. The C library (MIT) owns packets, retry policy and record parsing. Each query snapshots resolver options in a private channel. The shared Tsonic wait races its sockets, deadline and cancellation. Cancellation records ECANCELLED and wakes the owner. Only after the owner releases pending waits can the final query drop its channel and answer. Host lookup and service names use the system resolver on the runtime worker pool.
+The c-ares crate (MIT) selects bundled c-ares through c-ares-sys (MIT).
+Cargo invokes CMake for the static C library. This avoids discovering a
+host library that lacks the 1.34 record API. The C library (MIT) owns
+packets, retry policy and record parsing. Each query snapshots resolver options in a private channel. The shared Tsonic wait races its sockets, deadline and cancellation. Cancellation records ECANCELLED and wakes the owner. Only after the owner releases pending waits can the final query drop its channel and answer. Host lookup and service names use the system resolver on the runtime worker pool.
 
 ## Network
 
@@ -133,6 +136,11 @@ For each additional descriptor one uint32 marks input (0xffffffff) or
 its byte offset in output. Output offsets are nondecreasing and in bounds.
 The reader never reads into the next frame. Dispatch keeps its current
 payload for all listeners and excludes it from a handoff.
+On macOS the sender includes a final pipe writer after the ports. A
+one-shot read watch retains the sent descriptors until the receiver
+closes that writer on receipt. This keeps the kernel from collecting
+a socket while all references to it are in transit. The watch never
+reads or writes a port and cannot keep the program running.
 The outgoing frame owns duplicates until its first successful send.
 Only acceptance retires the old endpoint, interrupting both waits. The
 new owner resumes pending output immediately, before its own messages.
