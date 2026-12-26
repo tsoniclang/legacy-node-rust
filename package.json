@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "license": "MIT",
   "type": "module",
-  "private": true,
+  "publishConfig": { "access": "public" },
   "files": [
     "src",
     "tsonic.json",

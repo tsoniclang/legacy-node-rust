@@ -98,7 +98,7 @@ fn append(observer: &NativeObserver, e: &Entry) {
 /// tsonic:loop
 pub fn nativeObserve(
     observer: &NativeObserver,
-    types: &[String],
+    types: &[tsonic_runtime::Text],
     single: bool,
     buffered: bool,
 ) -> io::Result<()> {
@@ -116,14 +116,14 @@ pub fn nativeObserve(
         s.types.clear()
     }
     for t in types {
-        if !s.types.contains(t) {
-            s.types.push(t.clone())
+        if !s.types.iter().any(|name| name == t.as_str()) {
+            s.types.push(t.to_string())
         }
     }
     drop(s);
     if single && buffered {
         for e in nativeTimeline().0.borrow().iter() {
-            if types.contains(&e.kind) {
+            if types.iter().any(|t| t.as_str() == e.kind) {
                 append(observer, e)
             }
         }

@@ -270,7 +270,7 @@
         ]
     },
     "globals-rust": {
-        "commit": "ece1c295861f58cc10eca48bf5767709182ca183",
+        "commit": "ec2fa10b02bb50df1d425fd6b89ff505748617f4",
         "files": [
             "src/events/wake.rs",
             "src/intl/icu.rs",

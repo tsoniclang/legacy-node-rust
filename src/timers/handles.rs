@@ -18,6 +18,14 @@ impl PartialEq for NativeTimer {
     }
 }
 impl NativeTimer {
+    pub fn activity(timer: wait::Timer) -> Self {
+        Self(Rc::new(State {
+            timer: RefCell::new(Some(timer)),
+            delay: Duration::ZERO,
+            cancelled: Cell::new(false),
+            referenced: Cell::new(true),
+        }))
+    }
     pub(crate) fn schedule(
         mut callback: impl FnMut() -> Result<(), Failure> + 'static,
         ms: u32,

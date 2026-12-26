@@ -138,9 +138,11 @@ pub fn bench(name: &str) -> (u128, usize) {
             for _ in 0..50000 {
                 let url = url::Url::parse("https://example.org/docs/../guide/start?section=1#top")
                     .unwrap();
-                assert_eq!(url.host_str(), Some("example.org"));
-                assert_eq!(url.path(), "/guide/start");
-                total += url.path().len();
+                let path = url.path().to_owned();
+                let host = url.host_str().unwrap().to_owned();
+                assert_eq!(host, "example.org");
+                assert_eq!(path, "/guide/start");
+                total += path.len();
             }
         }
         _ => panic!("unknown node case"),
