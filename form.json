@@ -2,12 +2,19 @@
     "source": "node-mojo",
     "commit": "b084d7fa4a208e7f222eefe2b72159a3363c54ce",
     "files": [
+        "src/buffer.rules.json",
+        "src/buffer.ts",
+        "src/buffer/encoding.ts",
         "src/path.ts",
         "src/path/glob.ts",
         "src/path/lexical.ts",
         "src/path/parts.ts",
         "src/path/posix.ts",
         "src/path/win32.ts",
-        "src/path/win32root.ts"
+        "src/path/win32root.ts",
+        "src/string_decoder.rules.json",
+        "src/string_decoder.ts",
+        "src/text/join.rules.json",
+        "src/text/join.ts"
     ]
 }
