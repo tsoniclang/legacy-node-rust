@@ -12,7 +12,7 @@ path = "src/native.rs"
 [dependencies]
 tsonic_runtime = { path = "../rust/runtime" }
 libc = "0.2"
-idna = "1.1"
+idna = { version = "1.1", optional = true }
 socket2 = { optional = true, version = "0.6", features = ["all"] }
 c-ares = { version = "13.1", optional = true, features = ["vendored", "build-cmake"] }
 openssl = { version = "0.10", optional = true }
@@ -24,8 +24,8 @@ zeroize = { version="1", optional=true }
 libz-sys = { version = "1.1", optional = true }
 brotli = { version = "8", optional = true }
 zstd-safe = { version = "7", optional = true }
-encoding_rs = "0.8"
-unicode-width = "0.2"
+encoding_rs = { version = "0.8", optional = true }
+unicode-width = { version = "0.2", optional = true }
 rustix = {version = "1", features = ["net","event"], optional = true}
 
 [build-dependencies]
@@ -33,6 +33,9 @@ cc = { version = "1", optional = true }
 
 [features]
 default = []
+url = ["dep:idna"]
+util = ["dep:encoding_rs"]
+readline = ["dep:encoding_rs", "dep:unicode-width"]
 sockets = ["dep:socket2"]
 tls = ["sockets", "dep:openssl", "dep:openssl-sys", "dep:foreign-types"]
 crypto = ["dep:openssl", "dep:openssl-sys", "dep:foreign-types", "dep:zeroize"]

@@ -16,6 +16,22 @@ cargo fetch
 Some imports require [Cargo features](https://github.com/tsoniclang/tsonic/blob/main/docs/handbook/rust/libraries.md#enable-the-features-you-use).
 For `node:dns`, add `--features dns` to the `cargo add` command.
 
+| Import | Cargo feature | Native dependencies |
+| --- | --- | --- |
+| node:url and operations parsing URL strings | url | idna |
+| node:util TextDecoder | util | encoding_rs |
+| node:readline and node:readline/promises | readline | encoding_rs, unicode-width |
+| node:dns, node:dns/promises | dns | socket2, c-ares |
+| node:dgram | dgram | socket2 |
+| node:net, node:tls | net, tls respectively | socket2 and OpenSSL for the shared connection implementation |
+| node:http, node:https | http, https respectively | TLS, httpdate and the HTTPS credential digest |
+| node:http2 | http2 | HTTP transport and nghttp2 |
+| node:crypto | crypto | OpenSSL and zeroize |
+| node:zlib | zlib | libz-sys, brotli and zstd-safe |
+| node:worker_threads | worker_threads | rustix |
+
+For example, an HTTP server using only `createServer` needs `http`. An HTTP client that parses a URL string needs `http,url`. Buffer and StringDecoder need no optional codecs.
+
 For a source checkout, place the Rust backend at `../rust` so Cargo resolves
 `../rust/runtime`. See [host differences](docs/differences.md).
 

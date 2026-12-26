@@ -40,7 +40,7 @@ Linux registers one inotify queue per watch and follows descendant directories f
 
 The pinned Tsonic parser owns URL syntax. The host converter uses the idna crate (MIT or Apache-2.0) for nontransitional UTS 46 processing without DNS length checks. The Rust handles keep URL fields and parameter entries as runtime text. Constructors take ownership of supplied lists and fields, and getters clone the shared text handles. The Node wrapper retains its parameter handle across URL assignment. Replacing a query refreshes that handle and clears its mutation flag.
 
-The idna adapter uses ICU4X data and libraries under Unicode-3.0.
+The idna adapter uses ICU4X data and libraries under Unicode-3.0. Only the url feature includes this converter. The shared ICU handle retains per-thread identity independently of URL support. HTTP servers need only http. Calls that parse URL strings also reach url. The util feature selects encoding_rs for TextDecoder. The readline feature selects encoding_rs and unicode-width. Buffer and StringDecoder use their own codecs.
 
 ## DNS
 
@@ -82,11 +82,17 @@ The Tsonic manifest supplies the import namespace and internal modules. Rust tar
 
 | Import | Cargo feature | Native dependencies |
 | --- | --- | --- |
+| node:url and operations parsing URL strings | url | idna |
+| node:util TextDecoder | util | encoding_rs |
+| node:readline and node:readline/promises | readline | encoding_rs, unicode-width |
 | node:dns, node:dns/promises | dns | socket2, c-ares |
 | node:dgram | dgram | socket2 |
 | node:net, node:tls | net, tls respectively | socket2 and OpenSSL for the shared connection implementation |
 | node:http, node:https | http, https respectively | TLS, httpdate and the HTTPS credential digest |
 | node:http2 | http2 | HTTP transport and nghttp2 |
+| node:crypto | crypto | OpenSSL and zeroize |
+| node:zlib | zlib | libz-sys, brotli and zstd-safe |
+| node:worker_threads | worker_threads | rustix |
 
 ## Crypto
 

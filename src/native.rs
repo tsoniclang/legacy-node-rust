@@ -29,7 +29,7 @@
 #[path = "fs/inotify.rs"] pub mod fs_inotify;
 #[cfg(target_os = "macos")] #[path = "system/macos.rs"] mod system_macos;
 #[path = "intl/icu.rs"] pub mod intl_icu;
-#[path = "url/host.rs"] pub mod url_host;
+#[cfg(feature = "url")] #[path = "url/host.rs"] pub mod url_host;
 #[path = "url/params.rs"] pub mod url_params;
 #[cfg(feature = "dns")] #[path = "dns/native.rs"] pub mod dns_native;
 #[cfg(feature = "sockets")] #[path = "network/address.rs"] pub mod network_address;
@@ -52,8 +52,8 @@
 #[cfg(feature = "crypto")] #[path = "crypto/keys.rs"] pub mod crypto_keys;
 #[cfg(feature = "crypto")] #[path = "crypto/kdf.rs"] pub mod crypto_kdf;
 #[cfg(feature = "zlib")] #[path = "zlib/native.rs"] pub mod zlib_native;
-#[path = "readline/platform.rs"] pub mod readline_platform;
-#[path = "util/decoder.rs"] pub mod util_decoder;
+#[cfg(feature = "readline")] #[path = "readline/platform.rs"] pub mod readline_platform;
+#[cfg(feature = "util")] #[path = "util/decoder.rs"] pub mod util_decoder;
 #[path = "performance/clock.rs"] pub mod performance_clock;
 #[path = "perf_hooks/samples.rs"] pub mod perf_hooks_samples;
 #[path = "child_process/system.rs"] pub mod child_process_system;
