@@ -63,3 +63,15 @@ The host library nghttp2 (MIT, ABI 14) owns frame validation, HPACK and flow con
 Install a recent libnghttp2 development package or use a conda-forge environment with `libnghttp2>=1.69`. Check `pkg-config --modversion libnghttp2`. For a separate prefix, add its lib/pkgconfig directory to PKG_CONFIG_PATH and pass `-L native=/absolute/prefix/lib` in RUSTFLAGS for Cargo. Include that lib directory in LD_LIBRARY_PATH on Linux or DYLD_LIBRARY_PATH on macOS when running the program.
 
 The session retains its callback state until nghttp2 releases the session. Input callbacks copy fields and data into ordered events. The connection receives credit immediately and the stream receives credit on consumption. A pending write owns its bytes through the last read callback or stream close.
+
+## Cargo features
+
+The Tsonic manifest supplies the import namespace and internal modules. Rust target design part 6 reads enabled features from the consuming Cargo.toml through Cargo metadata. Missing features produce RUST_LINK at a reached declaration. The default feature set is empty. A program using only node:path needs none of the networking libraries.
+
+| Import | Cargo feature | Native dependencies |
+| --- | --- | --- |
+| node:dns, node:dns/promises | dns | socket2, c-ares |
+| node:dgram | dgram | socket2 |
+| node:net, node:tls | net, tls respectively | socket2 and OpenSSL for the shared connection implementation |
+| node:http, node:https | http, https respectively | TLS, httpdate and the HTTPS credential digest |
+| node:http2 | http2 | HTTP transport and nghttp2 |

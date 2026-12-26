@@ -13,9 +13,21 @@ path = "src/native.rs"
 tsonic_runtime = { path = "../rust/runtime" }
 libc = "0.2"
 idna = "1.1"
-socket2 = { version = "0.6", features = ["all"] }
-c-ares = "13.1"
-openssl = "0.10"
-openssl-sys = "0.9"
-foreign-types = "0.3"
-httpdate = "1"
+socket2 = { optional = true, version = "0.6", features = ["all"] }
+c-ares = { version = "13.1", optional = true }
+openssl = { version = "0.10", optional = true }
+openssl-sys = { version = "0.9", optional = true }
+foreign-types = { version = "0.3", optional = true }
+httpdate = { version = "1", optional = true }
+
+[features]
+default = []
+sockets = ["dep:socket2"]
+tls = ["sockets", "dep:openssl", "dep:openssl-sys", "dep:foreign-types"]
+crypto = ["dep:openssl"]
+dns = ["sockets", "dep:c-ares"]
+dgram = ["sockets"]
+net = ["tls"]
+http = ["tls", "dep:httpdate"]
+https = ["http", "crypto"]
+http2 = ["http"]
