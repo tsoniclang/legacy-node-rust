@@ -1,6 +1,20 @@
 # @tsonic/node-rust
 
-This package supplies the node: modules for Tsonic programs compiled to Rust. The compiler command uses synchronous file, path and process operations. Build with Rust 1.98.1 on Linux x64 or macOS on Apple silicon.
+This package supplies the `node:` modules for Tsonic programs compiled to Rust. The compiler command uses synchronous file, path and process operations. Use Rust 1.98.1 or later and edition 2024 on Linux x64 or macOS on Apple silicon.
+
+Start in a [Rust application](https://github.com/tsoniclang/tsonic/blob/main/docs/handbook/rust/build.md) with the runtime crate
+from `@tsonic/rust`. Keep the `node:path` import when switching targets. Install the
+[matching package for JavaScript, Mojo, C# or Rust](https://github.com/tsoniclang/tsonic/blob/main/docs/handbook/modules/packages.md#match-the-import-to-the-package)
+for Tsonic 0.3.0.
+
+```sh
+npm install @tsonic/node-rust
+cargo add --path node_modules/@tsonic/node-rust
+cargo fetch
+```
+
+Some imports require [Cargo features](https://github.com/tsoniclang/tsonic/blob/main/docs/handbook/rust/libraries.md#enable-the-features-you-use).
+For `node:dns`, add `--features dns` to the `cargo add` command.
 
 For a source checkout, place the Rust backend at `../rust` so Cargo resolves
 `../rust/runtime`. See [host differences](docs/differences.md).
