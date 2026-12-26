@@ -1,6 +1,6 @@
 {
     "node-mojo": {
-        "commit": "a1c2703f878b34796faf35e21ed11b9c0f623fa9",
+        "commit": "ccfffc02d5683188a41896cba3c120118bc74065",
         "files": [
             "src/buffer.rules.json",
             "src/buffer.ts",
@@ -217,7 +217,7 @@
         ]
     },
     "globals-rust": {
-        "commit": "7bc58c242664d6994c9b1056a15d422fdbd57644",
+        "commit": "d815b21f79b9679a5fdbd3e29e5f72fb573e5a41",
         "files": [
             "src/events/wake.rs",
             "src/intl/icu.rs",
@@ -228,6 +228,7 @@
             "src/network/socket.rs",
             "src/network/tls.rs",
             "src/text/base64.rs",
+            "src/text/join.rs",
             "src/timers/handles.rs",
             "src/url/host.rs"
         ]

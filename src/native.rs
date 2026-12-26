@@ -46,3 +46,8 @@
 #[cfg(feature = "crypto")] #[path = "crypto/native.rs"] pub mod crypto_native;
 #[cfg(feature = "http2")] #[path = "http2/engine.rs"] pub mod http2_engine;
 #[cfg(feature = "http2")] #[path = "http2/frames.rs"] mod http2_frames;
+#[cfg(feature = "crypto")] #[path = "crypto/state.rs"] pub mod crypto_state;
+#[cfg(feature = "crypto")] #[path = "crypto/hash.rs"] pub mod crypto_hash;
+#[cfg(feature = "crypto")] #[path = "crypto/transform.rs"] pub mod crypto_transform;
+#[cfg(feature = "crypto")] #[path = "crypto/keys.rs"] pub mod crypto_keys;
+#[cfg(feature = "crypto")] #[path = "crypto/kdf.rs"] pub mod crypto_kdf;

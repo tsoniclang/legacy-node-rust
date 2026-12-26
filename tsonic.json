@@ -7,7 +7,6 @@
         "buffer/encoding",
         "console/format",
         "console/state",
-        "crypto",
         "crypto/native",
         "crypto/state",
         "dgram/delivery",

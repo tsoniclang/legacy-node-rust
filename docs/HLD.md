@@ -75,3 +75,9 @@ The Tsonic manifest supplies the import namespace and internal modules. Rust tar
 | node:net, node:tls | net, tls respectively | socket2 and OpenSSL for the shared connection implementation |
 | node:http, node:https | http, https respectively | TLS, httpdate and the HTTPS credential digest |
 | node:http2 | http2 | HTTP transport and nghttp2 |
+
+## Crypto
+
+The Tsonic surface and limits follow node-mojo. Rust uses OpenSSL contexts for streaming hashes, HMAC and ciphers. A handle shares its finalization state across aliases. OpenSSL owns private keys. zeroize (MIT or Apache-2.0) clears owned key and password buffers on release. Secret comparison calls OpenSSL's constant-time comparison. The runtime worker pool receives owned inputs for asynchronous derivation and key generation.
+
+Authenticated decryption requires a tag before finalization for every cipher carrying the OpenSSL AEAD flag. A failed finalization consumes the handle. Signing and verification retain a running digest and apply the key only at finalization.
