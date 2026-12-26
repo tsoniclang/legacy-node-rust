@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,5 +19,19 @@ if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== expecte
     throw new Error("Source checksum differs for " + url);
 }
 const output = join(root, "native/nghttp2");
-mkdirSync(output, { recursive: true });
-execFileSync("tar", ["-xzf", archive, "-C", output, "--strip-components=1", name + "/lib", name + "/COPYING"]);
+const staging = mkdtempSync(join(cache, "prepare-"));
+const prepared = join(staging, "source");
+const previous = join(staging, "previous");
+mkdirSync(prepared);
+execFileSync("tar", ["-xzf", archive, "-C", prepared, "--strip-components=1", name + "/lib", name + "/COPYING"]);
+for (const file of ["lib/includes/nghttp2/nghttp2.h", "COPYING"]) {
+    const info = lstatSync(join(prepared, file));
+    if (!info.isFile() || !info.size) throw new Error("Incomplete nghttp2 source: " + file);
+}
+if (existsSync(output)) renameSync(output, previous);
+try {
+    renameSync(prepared, output);
+} catch (error) {
+    if (existsSync(previous)) renameSync(previous, output);
+    throw error;
+}

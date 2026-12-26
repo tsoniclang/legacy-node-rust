@@ -153,3 +153,11 @@ already passed to the caller remain under the caller’s control.
 Key pair generation completes both PEM conversions before returning a pair. Streaming verification distinguishes the OpenSSL mismatch result from a failed verification operation. Sign and Verify reject odd-length hex updates before modifying the digest. PBKDF2 rejects extendable-output digests in the operation itself, including on the worker for asynchronous calls.
 
 Each HTTP/2 event transfers its data or header vector to the single delivery branch for its kind.
+
+## Source boundaries and packaging
+
+Each public module owns its entry file in `src`. The structure check excludes those entry names from the root folder limit. A module's directory, Rust file and rules file count as one unit. Subject folders retain the 20-unit limit. Native functions have at most 60 lines and source files at most 600. Fixed foreign signatures retain their argument counts. These are FSEventStreamCreate and receive in the Mac watcher, nghttp2_submit_headers and nghttp2_submit_goaway in the HTTP/2 engine and header, data and read in its frame callbacks. Changing their widths would change the C ABI.
+
+The shared constructors for child processes, DNS records, file metadata, OS and process values, TLS options and URL parts keep the portable parameter lists. Any internal parameter grouping belongs in the shared source.
+
+Packaging extracts only lib and COPYING from the checksum-verified nghttp2 archive into a fresh directory. It replaces the prepared tree only after both the header and license are present. Cargo dependencies do not enter that source tree.

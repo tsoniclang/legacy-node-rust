@@ -10,7 +10,8 @@
     "tsonic.json",
     "Cargo.toml",
     "build.rs",
-    "native/nghttp2"
+    "native/nghttp2/lib",
+    "native/nghttp2/COPYING"
   ],
   "description": "Tsonic Node APIs for Rust.",
   "scripts": {
