@@ -14,7 +14,7 @@ use std::{
     process::Child,
     rc::Rc,
 };
-use tsonic_runtime::{Failure, wait};
+use tsonic_runtime::{Failure, Text, wait};
 #[derive(Clone)]
 pub struct NativePlan(Rc<RefCell<Plan>>);
 impl PartialEq for NativePlan {
@@ -38,7 +38,7 @@ fn check(s: &str) -> Result<()> {
         Ok(())
     }
 }
-pub fn prepare(file: &str, args: &[String], cwd: &Option<String>) -> Result<NativePlan> {
+pub fn prepare(file: &str, args: &[Text], cwd: &Option<Text>) -> Result<NativePlan> {
     if file.is_empty() {
         return Err(Error::other("ERR_INVALID_ARG_VALUE: Empty executable"));
     }
@@ -48,8 +48,8 @@ pub fn prepare(file: &str, args: &[String], cwd: &Option<String>) -> Result<Nati
     }
     Ok(NativePlan(Rc::new(RefCell::new(Plan {
         file: file.into(),
-        args: args.to_owned(),
-        cwd: cwd.clone(),
+        args: args.iter().map(Text::to_string).collect(),
+        cwd: cwd.as_ref().map(Text::to_string),
         env: None,
         modes: std::array::from_fn(|_| "pipe".into()),
         detached: false,
@@ -61,7 +61,7 @@ pub fn configure(p: &NativePlan, i: &str, o: &str, e: &str, detached: bool) {
     plan.modes = [i.into(), o.into(), e.into()];
     plan.detached = detached
 }
-pub fn useEnvironment(p: &NativePlan, values: &[String]) -> Result<()> {
+pub fn useEnvironment(p: &NativePlan, values: &[Text]) -> Result<()> {
     let mut entries = vec![];
     for v in values {
         check(v)?;

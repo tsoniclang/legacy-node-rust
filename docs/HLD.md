@@ -8,7 +8,7 @@ Tsonic owns argument validation, overloads, subscriptions and portable algorithm
 
 ## Host operations
 
-Paths use the shared lexical rules, including Windows paths on Unix. Only the working directory and environment require host access. File operations use std::fs and Unix metadata. Errors identify the path. Directory removal inspects links without following them. The executable precedes the original argument vector. Standard output and error are written as UTF-8 and flushed.
+Paths use the shared lexical rules, including Windows paths on Unix. Only the working directory and environment require host access. Network snapshots include interfaces that are up and running. Linux free memory uses MemAvailable with sysinfo as the fallback. File operations use std::fs and Unix metadata. Negative file times select one shared current timestamp at millisecond precision. Errors identify the path. Directory removal inspects links without following them. Copying checks both identities under the same link policy and validates the source kind before replacing any destination. An inclusive stream end limits bytes independently of positioned reads. Borrowed argument slices and mutable lists of system names use runtime Text directly. One signal reader remains active until it observes an empty listener table. A new listener arriving before that observation reuses the reader. The executable precedes the original argument vector. Standard output and error are written as UTF-8 and flushed.
 
 Use libc (MIT or Apache-2.0) for Unix operations absent from std. Each unsafe call documents the lifetime and validity of its inputs.
 
@@ -16,9 +16,11 @@ Use libc (MIT or Apache-2.0) for Unix operations absent from std. Each unsafe ca
 
 The loop owns registrations. Handles share cancellation and reference state. A referenced timer alone does not keep the program alive. Intervals count undelivered ticks. The timer handle implementation is pinned to globals-rust.
 
+The loop holds each pending source callback in a dormant turn. Refresh arms it once. Cancellation releases it immediately, and completion retires it before the call.
+
 ## Streams and file handles
 
-The source of a stream owns the file or a reference to a standard descriptor. An adoption tracks the reader, pending read and delivery of a chunk. Only the program thread changes stream state. A file job on the runtime pool owns its bytes and an Arc to the file. Closing the handle prevents new jobs. Jobs already using the file keep it alive through completion. Positional reads and writes do not change the common file offset.
+The source of a stream owns the file or a reference to a standard descriptor. Each adoption has its own pause and close flags. Detaching ends a single wait. Only the owning adoption closes the descriptor. A pending open completes before the first pull takes its task slot. Only the program thread changes stream state. A file job on the runtime pool owns its bytes and an Arc to the file. Closing the handle prevents new jobs. Jobs already using the file keep it alive through completion. Positional reads and writes do not change the common file offset.
 
 File promises and synchronous operations share the same Rust operations. A job copies borrowed paths before leaving the program thread. Directory listings use the same sort order for names and kinds. The watch implementation receives kernel events on each host.
 
@@ -123,3 +125,7 @@ A timeout on captured output spans both process exit and pipe collection.
 Once it fires or an output overflows, the parent interrupts pending reads,
 closes its captured pipes and waits only for the direct child. Pipes
 already passed to the caller remain under the caller’s control.
+
+Key pair generation completes both PEM conversions before returning a pair. Streaming verification distinguishes the OpenSSL mismatch result from a failed verification operation. Sign and Verify reject odd-length hex updates before modifying the digest. PBKDF2 rejects extendable-output digests in the operation itself, including on the worker for asynchronous calls.
+
+Each HTTP/2 event transfers its data or header vector to the single delivery branch for its kind.

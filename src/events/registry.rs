@@ -69,7 +69,14 @@ fn install() -> Result<(), Failure> {
     registry();
     Ok(())
 }
+fn restore_terminal() {
+    if let Err(error) = crate::process_native::setStdinRawMode(false) {
+        eprintln!("stdin: {error}");
+    }
+}
 fn cleanup() {
+    restore_terminal();
+    crate::events_signals::end_reader();
     let owner = OWNER.take();
     if let Some(o) = owner {
         let table = o.0.handlers.take();
@@ -240,5 +247,7 @@ pub fn endPrivate(key: i64) {
 }
 /// tsonic:loop
 pub fn endProgram(code: i32) -> ! {
+    // Immediate and nested exits can bypass loop shutdown.
+    restore_terminal();
     events::exit_now(code)
 }

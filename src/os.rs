@@ -18,18 +18,18 @@ pub fn accountFolder() -> io::Result<String> {
     Ok(crate::process::account(None, crate::process::userNumber(true))?.4)
 }
 pub fn accountDetails(
-    username: &mut String,
+    username: &mut tsonic_runtime::Text,
     uid: &mut i64,
     gid: &mut i64,
-    shell: &mut String,
-    homedir: &mut String,
+    shell: &mut tsonic_runtime::Text,
+    homedir: &mut tsonic_runtime::Text,
 ) -> io::Result<()> {
     let (u, g, n, s, h) = crate::process::account(None, crate::process::userNumber(true))?;
-    *username = n;
+    *username = n.as_str().into();
     *uid = u.into();
     *gid = g.into();
-    *shell = s;
-    *homedir = h;
+    *shell = s.as_str().into();
+    *homedir = h.as_str().into();
     Ok(())
 }
 fn uname(field: fn(&libc::utsname) -> &[libc::c_char]) -> io::Result<String> {
@@ -151,7 +151,7 @@ fn address(a: *const libc::sockaddr) -> Option<(String, i32, Option<u32>)> {
         }
     }
 }
-pub fn networkSnapshot(names: &mut Vec<String>) -> io::Result<Vec<NetworkRow>> {
+pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<NetworkRow>> {
     let mut start = std::ptr::null_mut();
     let mut rows = vec![];
     names.clear();
@@ -164,6 +164,10 @@ pub fn networkSnapshot(names: &mut Vec<String>) -> io::Result<Vec<NetworkRow>> {
         let mut next = start;
         while let Some(row) = next.as_ref() {
             next = row.ifa_next;
+            let active = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+            if row.ifa_flags & active != active {
+                continue;
+            }
             let name = CStr::from_ptr(row.ifa_name).to_string_lossy().into_owned();
             if let Some(bytes) = hardware(row.ifa_addr) {
                 mac.insert(
@@ -181,10 +185,13 @@ pub fn networkSnapshot(names: &mut Vec<String>) -> io::Result<Vec<NetworkRow>> {
             let Some((mask, ..)) = address(row.ifa_netmask) else {
                 continue;
             };
-            let index = names.iter().position(|n| n == &name).unwrap_or_else(|| {
-                names.push(name);
-                names.len() - 1
-            }) as u32;
+            let index = names
+                .iter()
+                .position(|n| n.as_str() == name)
+                .unwrap_or_else(|| {
+                    names.push(name.as_str().into());
+                    names.len() - 1
+                }) as u32;
             rows.push(NetworkRow {
                 index,
                 addr,
@@ -199,7 +206,7 @@ pub fn networkSnapshot(names: &mut Vec<String>) -> io::Result<Vec<NetworkRow>> {
     }
     for r in &mut rows {
         r.hardware = mac
-            .get(&names[r.index as usize])
+            .get(names[r.index as usize].as_str())
             .cloned()
             .unwrap_or_else(|| "00:00:00:00:00:00".into())
     }
@@ -254,6 +261,17 @@ fn memory() -> io::Result<libc::sysinfo> {
 }
 #[cfg(target_os = "linux")]
 pub fn freeMemory() -> io::Result<i64> {
+    if let Ok(info) = std::fs::read_to_string("/proc/meminfo") {
+        if let Some(bytes) = info
+            .lines()
+            .find_map(|line| line.strip_prefix("MemAvailable:"))
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|kb| kb.parse::<i64>().ok())
+            .and_then(|kb| kb.checked_mul(1024))
+        {
+            return Ok(bytes);
+        }
+    }
     let s = memory()?;
     Ok((s.freeram * s.mem_unit as u64) as i64)
 }
@@ -268,7 +286,7 @@ pub fn systemUptime() -> f64 {
 }
 #[cfg(target_os = "linux")]
 pub fn cpuSnapshot(
-    models: &mut Vec<String>,
+    models: &mut Vec<tsonic_runtime::Text>,
     speeds: &mut Vec<u32>,
     times: &mut Vec<f64>,
 ) -> io::Result<()> {

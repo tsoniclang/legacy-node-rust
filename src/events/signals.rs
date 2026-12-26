@@ -1,6 +1,6 @@
 use crate::events_registry::Ticket;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     io,
     os::{fd::AsRawFd, unix::net::UnixDatagram},
@@ -16,7 +16,7 @@ struct Pipe {
 }
 static PIPE: OnceLock<Pipe> = OnceLock::new();
 static OUT: AtomicI32 = AtomicI32::new(-1);
-thread_local! {static SIGNALS:RefCell<HashMap<i32,(usize,libc::sigaction)>>=RefCell::default();}
+thread_local! {static READING: Cell<bool> = const { Cell::new(false) }; static SIGNALS:RefCell<HashMap<i32,(usize,libc::sigaction)>>=RefCell::default();}
 extern "C" fn receive(number: i32) {
     let b = number as u8;
     // SAFETY: write is async-signal-safe, OUT names the process-lifetime nonblocking socket.
@@ -57,11 +57,11 @@ pub fn prepareSignal(number: i32) -> io::Result<bool> {
             action.sa_flags = libc::SA_RESTART;
             action.sa_sigaction = receive as *const () as usize;
             if libc::sigaction(number, &action, old.as_mut_ptr()) != 0 {
-                return Err(io::Error::last_os_error());
+                return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
             }
             s.insert(number, (1, old.assume_init()));
         }
-        Ok(s.len() == 1)
+        Ok(!READING.replace(true))
     })
 }
 pub(crate) fn release(n: i32) {
@@ -86,6 +86,7 @@ pub(crate) fn release(n: i32) {
 }
 pub fn nextSignal(_ticket: &Ticket) -> io::Result<i32> {
     if SIGNALS.with_borrow(HashMap::is_empty) {
+        READING.set(false);
         return Ok(-1);
     }
     let mut data = [0];
@@ -96,9 +97,15 @@ pub fn nextSignal(_ticket: &Ticket) -> io::Result<i32> {
     }
 }
 /// tsonic:loop
-pub async fn waitSignal(_ticket: &Ticket) -> Result<(), Failure> {
-    let fd = socket()
-        .map_err(|e| tsonic_runtime::fault::from_native(e, "signal"))?
-        .as_raw_fd();
-    wait::readable(fd)?.await
+pub fn waitSignal(_ticket: &Ticket) -> impl Future<Output = Result<(), Failure>> + use<> {
+    async {
+        let fd = socket()
+            .map_err(|e| tsonic_runtime::fault::from_native(e, "signal"))?
+            .as_raw_fd();
+        wait::readable(fd)?.await
+    }
+}
+
+pub(crate) fn end_reader() {
+    READING.set(false);
 }

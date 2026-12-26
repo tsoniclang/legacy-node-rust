@@ -1,37 +1,19 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::time::Duration;
 use tsonic_runtime::{Failure, wait};
-type Handler = Box<dyn FnMut() -> Result<(), Failure>>;
-#[derive(Clone)]
-pub struct NativeTurn(Rc<RefCell<Option<Handler>>>);
-impl PartialEq for NativeTurn {
-    fn eq(&self, b: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &b.0)
-    }
-}
+
+#[derive(Clone, PartialEq)]
+pub struct NativeTurn(wait::Timer);
+
+/// tsonic:loop
 pub fn nativeTurn(handler: impl FnMut() -> Result<(), Failure> + 'static) -> NativeTurn {
-    let slot = NativeTurn(Rc::new(RefCell::new(Some(Box::new(handler)))));
-    let saved = slot.clone();
-    if let Err(e) = wait::at_end(move || {
-        nativeCancel(&saved);
-        Ok(())
-    }) {
-        tsonic_runtime::start::unhandled(e)
-    }
-    slot
+    NativeTurn(wait::program_turn(handler))
 }
 /// tsonic:loop
 pub fn nativeRefresh(turn: &NativeTurn) {
-    let slot = turn.clone();
-    wait::program_timer(Duration::ZERO, move || {
-        let handler = slot.0.take();
-        if let Some(mut h) = handler {
-            h()?
-        }
-        Ok(None)
-    });
+    turn.0.refresh(Duration::ZERO);
 }
 pub fn nativeCancel(turn: &NativeTurn) {
-    turn.0.take();
+    turn.0.cancel();
 }
 /// tsonic:loop
 pub fn uncaught(error: &Failure) {

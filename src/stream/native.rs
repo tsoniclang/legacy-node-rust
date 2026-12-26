@@ -1,9 +1,9 @@
 use crate::fs_handle::{job, open_file, read_at, write_at};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::File,
     io::{self, Write},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     task::{Poll, Waker},
 };
@@ -15,15 +15,15 @@ struct State {
     pipe: Option<File>,
     auto: bool,
     position: Option<i64>,
-    end: Option<i64>,
+    remaining: Option<u64>,
     count: u32,
-    paused: bool,
+
     reading: bool,
     closed: bool,
     eof: bool,
     ready: Option<Vec<u8>>,
     error: Option<String>,
-    waiters: Vec<Waker>,
+    waiters: Vec<Weak<RefCell<Waker>>>,
 }
 #[derive(Clone)]
 pub struct NativeStream(Rc<RefCell<State>>);
@@ -36,10 +36,16 @@ impl PartialEq for NativeStream {
 pub struct Adoption {
     state: Rc<RefCell<State>>,
     owns: bool,
+    local: Rc<PortState>,
+}
+#[derive(Default)]
+struct PortState {
+    paused: Cell<bool>,
+    closed: Cell<bool>,
 }
 impl PartialEq for Adoption {
     fn eq(&self, b: &Self) -> bool {
-        Rc::ptr_eq(&self.state, &b.state)
+        Rc::ptr_eq(&self.local, &b.local)
     }
 }
 fn stream(s: State) -> NativeStream {
@@ -62,14 +68,16 @@ pub fn fileRequest(path: String, flags: String, mode: u32, autoClose: bool) -> N
 }
 pub fn fileRange(file: &NativeStream, start: Option<i64>, end: Option<i64>, count: u32) {
     let mut s = file.0.borrow_mut();
-    s.position = start.or(end.map(|_| 0));
-    s.end = end;
+    s.position = start;
+    s.remaining =
+        end.map(|limit| (i128::from(limit) - i128::from(start.unwrap_or(0)) + 1).max(0) as u64);
     s.count = count.max(1);
 }
 pub fn adopt(stream: &NativeStream, owns: bool) -> Adoption {
     Adoption {
         state: stream.0.clone(),
         owns,
+        local: Rc::default(),
     }
 }
 pub(crate) fn pipe(file: Option<File>) -> NativeStream {
@@ -110,8 +118,9 @@ pub fn openFile(port: &Adoption) -> impl Future<Output = io::Result<NativeStream
 }
 fn notify(port: &Adoption) {
     let pending = std::mem::take(&mut port.state.borrow_mut().waiters);
-    for w in pending {
-        w.wake()
+    for w in pending.into_iter().filter_map(|entry| entry.upgrade()) {
+        let waker = w.borrow().clone();
+        waker.wake();
     }
 }
 pub fn opened(port: &Adoption, stream: &NativeStream) {
@@ -126,7 +135,9 @@ pub fn opened(port: &Adoption, stream: &NativeStream) {
 pub fn failedFile(port: &Adoption, error: String) {
     let mut s = port.state.borrow_mut();
     s.request = None;
-    s.error = Some(error);
+    if !s.closed {
+        s.error = Some(error);
+    }
     drop(s);
     notify(port)
 }
@@ -135,52 +146,57 @@ fn closed() -> io::Error {
 }
 fn until(
     port: &Adoption,
-    ready: fn(&State) -> bool,
+    ready: fn(&State, bool) -> bool,
 ) -> impl Future<Output = io::Result<()>> + use<> {
     let state = port.state.clone();
+    let local = port.local.clone();
+    let mut waiter: Option<Rc<RefCell<Waker>>> = None;
     std::future::poll_fn(move |cx| {
         let mut s = state.borrow_mut();
         if let Some(e) = &s.error {
             return Poll::Ready(Err(io::Error::other(e.clone())));
         }
-        if s.closed || ready(&s) {
+        if local.closed.get() || s.closed || ready(&s, local.paused.get()) {
             Poll::Ready(Ok(()))
         } else {
-            if !s.waiters.iter().any(|w| w.will_wake(cx.waker())) {
-                s.waiters.push(cx.waker().clone())
+            // The future alone retains its wake target. Dropping it detaches
+            // the waiter even when the stream never becomes ready.
+            let entry = waiter.get_or_insert_with(|| Rc::new(RefCell::new(cx.waker().clone())));
+            entry.borrow_mut().clone_from(cx.waker());
+            s.waiters.retain(|w| w.strong_count() != 0);
+            let weak = Rc::downgrade(entry);
+            if !s.waiters.iter().any(|w| w.ptr_eq(&weak)) {
+                s.waiters.push(weak);
             }
             Poll::Pending
         }
     })
 }
 pub fn waitOpen(port: &Adoption) -> impl Future<Output = io::Result<()>> + use<> {
-    until(port, |s| s.request.is_none())
+    until(port, |s, _| s.request.is_none())
 }
 pub fn ended(port: &Adoption) -> bool {
     let s = port.state.borrow();
-    s.eof || s.closed
+    port.local.closed.get() || s.eof || s.closed
 }
 pub fn pause(port: &Adoption, paused: bool) {
-    port.state.borrow_mut().paused = paused;
+    port.local.paused.set(paused);
     if !paused {
         notify(port)
     }
 }
-pub fn detach(port: &Adoption) {
-    if port.owns {
-        closePort(port)
-    } else {
-        pause(port, false)
-    }
-}
+// Dropping the read future releases its readiness registration.
+pub fn detach(_port: &Adoption) {}
 pub fn startRead(port: &Adoption, ahead: bool) -> bool {
     let mut s = port.state.borrow_mut();
-    if s.reading
+    if port.local.closed.get()
+        || s.request.is_some()
+        || s.reading
         || s.closed
         || s.eof
         || s.ready.is_some()
         || s.error.is_some()
-        || (ahead && s.paused)
+        || (ahead && port.local.paused.get())
     {
         return false;
     }
@@ -193,16 +209,12 @@ pub fn readFileChunk(port: &Adoption) -> impl Future<Output = io::Result<Vec<u8>
         waitOpen(&p).await?;
         let (f, pos, n) = {
             let s = p.state.borrow();
-            let n = s
-                .end
-                .map(|end| {
-                    end.saturating_sub(s.position.unwrap_or(0))
-                        .saturating_add(1)
-                        .clamp(0, s.count as i64)
-                })
-                .unwrap_or(s.count as i64);
+            let n = s.remaining.unwrap_or(u64::MAX).min(u64::from(s.count));
             (s.file.clone().ok_or_else(closed)?, s.position, n as usize)
         };
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         job(move || {
             let mut data = vec![0; n];
             let size = read_at(&f, pos, &mut data)?;
@@ -226,6 +238,9 @@ pub fn deliver(port: &Adoption, data: Vec<u8>, error: Option<String>) {
         }
     } else {
         s.position = s.position.map(|p| p.saturating_add(data.len() as i64));
+        s.remaining = s
+            .remaining
+            .map(|left| left.saturating_sub(data.len() as u64));
         s.ready = Some(data)
     }
     drop(s);
@@ -253,7 +268,7 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
     if let Some(err) = &s.error {
         return Err(io::Error::other(err.clone()));
     }
-    if s.paused || s.closed || s.eof {
+    if port.local.closed.get() || port.local.paused.get() || s.closed || s.eof {
         return Ok(None);
     }
     if let Some(fd) =
@@ -291,9 +306,9 @@ pub fn waitRead(port: &Adoption) -> impl Future<Output = io::Result<()>> + use<>
     let p = port.clone();
     async move {
         if let Some(fd) = descriptor(&p) {
-            while !ended(&p) && (p.state.borrow().paused || !ready(fd, libc::POLLIN)?) {
-                if p.state.borrow().paused {
-                    until(&p, |s| !s.paused).await?
+            while !ended(&p) && (p.local.paused.get() || !ready(fd, libc::POLLIN)?) {
+                if p.local.paused.get() {
+                    until(&p, |_, paused| !paused).await?
                 } else {
                     tsonic_runtime::wait::readable(fd)
                         .map_err(io::Error::other)?
@@ -303,7 +318,10 @@ pub fn waitRead(port: &Adoption) -> impl Future<Output = io::Result<()>> + use<>
             }
             Ok(())
         } else {
-            until(&p, |s| s.eof || (!s.paused && s.ready.is_some())).await
+            until(&p, |s, paused| {
+                s.eof || (!paused && (s.ready.is_some() || (!s.reading && s.request.is_none())))
+            })
+            .await
         }
     }
 }
@@ -312,7 +330,7 @@ pub fn checkWrite(port: &Adoption) -> io::Result<()> {
     if let Some(err) = &s.error {
         return Err(io::Error::other(err.clone()));
     }
-    if s.closed {
+    if port.local.closed.get() || s.closed {
         return Err(closed());
     }
     Ok(())
@@ -388,16 +406,24 @@ pub fn endWriting(port: &Adoption) -> io::Result<()> {
 }
 pub fn closePort(port: &Adoption) {
     let mut s = port.state.borrow_mut();
-    s.closed = true;
+    if port.local.closed.replace(true) {
+        return;
+    }
     if let Some(fd) =
         s.fd.or_else(|| s.pipe.as_ref().map(std::os::fd::AsRawFd::as_raw_fd))
     {
         let _ = tsonic_runtime::wait::interrupt(fd);
     }
-    s.pipe = None;
-    s.file = None;
-    s.ready = None;
-    s.request = None;
+    if port.owns {
+        if (s.request.is_some() || s.reading) && s.error.is_none() {
+            s.error = Some("ERR_STREAM_PREMATURE_CLOSE: Premature close".into());
+        }
+        s.closed = true;
+        s.pipe = None;
+        s.file = None;
+        s.ready = None;
+        s.request = None;
+    }
     drop(s);
     notify(port)
 }

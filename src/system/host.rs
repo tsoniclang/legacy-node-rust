@@ -1,7 +1,7 @@
 pub fn linux() -> bool {
     cfg!(target_os = "linux")
 }
-pub fn signalRows(names: &mut Vec<String>, values: &mut Vec<i32>) {
+pub fn signalRows(names: &mut Vec<tsonic_runtime::Text>, values: &mut Vec<i32>) {
     names.clear();
     values.clear();
     for (name, id) in [
@@ -46,7 +46,7 @@ pub fn signalRows(names: &mut Vec<String>, values: &mut Vec<i32>) {
         }
     }
 }
-pub fn errorRows(names: &mut Vec<String>, values: &mut Vec<i32>) {
+pub fn errorRows(names: &mut Vec<tsonic_runtime::Text>, values: &mut Vec<i32>) {
     names.clear();
     values.clear();
     for &(name, id) in crate::system_errno::ROWS {

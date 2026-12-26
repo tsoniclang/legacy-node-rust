@@ -172,13 +172,15 @@ pub fn accountNumber(name: &str, user: bool) -> io::Result<u32> {
             buf.len(),
             &mut found,
         );
+        if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
+            return Err(io::Error::other(
+                "ERR_UNKNOWN_CREDENTIAL: No such user or group",
+            ));
+        }
         if rc != 0 {
             return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
                 rc,
             )));
-        }
-        if found.is_null() {
-            return Err(io::Error::other("Unknown group"));
         }
         Ok(group.assume_init().gr_gid)
     }
@@ -202,13 +204,15 @@ pub(crate) fn account(
             ),
             None => libc::getpwuid_r(id, pw.as_mut_ptr(), buf.as_mut_ptr(), buf.len(), &mut found),
         };
+        if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
+            return Err(io::Error::other(
+                "ERR_UNKNOWN_CREDENTIAL: No such user or group",
+            ));
+        }
         if rc != 0 {
             return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
                 rc,
             )));
-        }
-        if found.is_null() {
-            return Err(io::Error::other("Unknown user"));
         }
         let p = pw.assume_init();
         let text = |v| CStr::from_ptr(v).to_string_lossy().into_owned();

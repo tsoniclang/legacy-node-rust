@@ -206,10 +206,33 @@ pub fn changeOwner(path: &str, uid: i32, gid: i32, follow: bool) -> io::Result<(
 }
 pub fn changeTimes(path: &str, atime: f64, mtime: f64, follow: bool) -> io::Result<()> {
     let p = cpath(path)?;
-    let times = [atime, mtime].map(|t| libc::timespec {
-        tv_sec: t.floor() as _,
-        tv_nsec: ((t - t.floor()) * 1e9) as _,
-    });
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if atime < 0.0 || mtime < 0.0 {
+        // SAFETY: now is writable for the duration of the call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        now.tv_nsec = now.tv_nsec / 1_000_000 * 1_000_000;
+    }
+    let timestamp = |t: f64| -> io::Result<libc::timespec> {
+        if t < 0.0 {
+            return Ok(now);
+        }
+        if t >= 9223372036854775808.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ERR_OUT_OF_RANGE: The time in seconds is not representable",
+            ));
+        }
+        Ok(libc::timespec {
+            tv_sec: t as _,
+            tv_nsec: (t.fract() * 1e9) as _,
+        })
+    };
+    let times = [timestamp(atime)?, timestamp(mtime)?];
     // SAFETY: p and both timespec values live across utimensat.
     if unsafe {
         libc::utimensat(

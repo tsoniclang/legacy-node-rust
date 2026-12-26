@@ -126,7 +126,7 @@ pub fn freeMemory() -> io::Result<i64> {
     }
 }
 pub fn cpuSnapshot(
-    models: &mut Vec<String>,
+    models: &mut Vec<tsonic_runtime::Text>,
     speeds: &mut Vec<u32>,
     times: &mut Vec<f64>,
 ) -> io::Result<()> {
@@ -155,7 +155,7 @@ pub fn cpuSnapshot(
         }
         let scale = 1000. / libc::sysconf(libc::_SC_CLK_TCK) as f64;
         for v in std::slice::from_raw_parts(ptr, len as usize).chunks_exact(4) {
-            models.push(name.clone());
+            models.push(name.as_str().into());
             speeds.push(mhz);
             times.extend([v[0], v[3], v[1], v[2], 0].map(|x| x as u32 as f64 * scale))
         }
