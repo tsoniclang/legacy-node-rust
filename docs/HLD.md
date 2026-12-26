@@ -119,3 +119,7 @@ provides sendmsg, recvmsg and poll under the worker_threads feature.
 Frames carry a tag, a four-byte little-endian length, payload and at most
 one transferred port. A queued write owns the transferred descriptor
 until the first successful send. Broadcast rooms live on the program thread.
+A timeout on captured output spans both process exit and pipe collection.
+Once it fires or an output overflows, the parent interrupts pending reads,
+closes its captured pipes and waits only for the direct child. Pipes
+already passed to the caller remain under the caller’s control.

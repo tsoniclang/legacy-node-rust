@@ -78,13 +78,12 @@ pub(super) fn pump(p: &mut Process, mut input: &[u8], timeout: u32) -> Result<()
     write(p, &mut input)?;
     while p.monitor.is_some() || p.pipes[1..].iter().any(Option::is_some) {
         let mut delay = -1;
-        if let Some(end) = deadline
-            && p.monitor.is_some()
-        {
+        if let Some(end) = deadline {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 p.stop_collection()?;
-                deadline = None
+                deadline = None;
+                continue;
             } else {
                 delay = left.as_nanos().div_ceil(1000000).min(i32::MAX as u128) as i32
             }
