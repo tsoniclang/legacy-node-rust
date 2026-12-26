@@ -38,7 +38,7 @@ Linux registers one inotify queue per watch and follows descendant directories f
 
 ## URLs
 
-The pinned Tsonic parser owns URL syntax. The host converter uses the idna crate (MIT or Apache-2.0) for nontransitional UTS 46 processing without DNS length checks. The Node wrapper retains its parameter handle across URL assignment. Replacing a query refreshes that handle and clears its mutation flag.
+The pinned Tsonic parser owns URL syntax. The host converter uses the idna crate (MIT or Apache-2.0) for nontransitional UTS 46 processing without DNS length checks. The Rust handles keep URL fields and parameter entries as runtime text. Constructors take ownership of supplied lists and fields, and getters clone the shared text handles. The Node wrapper retains its parameter handle across URL assignment. Replacing a query refreshes that handle and clears its mutation flag.
 
 The idna adapter uses ICU4X data and libraries under Unicode-3.0.
 
