@@ -27,6 +27,10 @@ zstd-safe = { version = "7", optional = true }
 encoding_rs = "0.8"
 unicode-width = "0.2"
 rustix = {version = "1", features = ["net","event"], optional = true}
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
 [features]
 default = []
 sockets = ["dep:socket2"]
@@ -37,6 +41,6 @@ dgram = ["sockets"]
 net = ["tls"]
 http = ["tls", "dep:httpdate"]
 https = ["http", "crypto"]
-http2 = ["http"]
+http2 = ["http", "dep:cc"]
 zlib = ["dep:libz-sys", "dep:brotli", "dep:zstd-safe"]
 worker_threads = ["dep:rustix"]

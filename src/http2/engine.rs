@@ -23,13 +23,7 @@ struct Priority {
     exclusive: u8,
 }
 type Make = unsafe extern "C" fn(*mut Ptr, Ptr, *const c_void, Ptr) -> i32;
-#[cfg_attr(
-    target_os = "linux",
-    link(name = "libnghttp2.so.14", kind = "dylib", modifiers = "+verbatim")
-)]
-#[cfg_attr(target_os = "macos", link(name = "nghttp2"))]
 unsafe extern "C" {
-    fn nghttp2_version(least: i32) -> *const c_void;
     fn nghttp2_session_callbacks_new(c: *mut Ptr) -> i32;
     fn nghttp2_session_callbacks_del(c: Ptr);
     fn nghttp2_option_new(o: *mut Ptr) -> i32;
@@ -114,9 +108,6 @@ pub fn nativeSession(server: bool, maximum: u32, limit: u32) -> io::Result<Nativ
     // The session copies the callbacks and options. The callback target lives
     // in a stable Rc allocation, remains on the program thread and outlives session_del.
     unsafe {
-        if nghttp2_version(0x014500).is_null() {
-            return Err(error("libnghttp2 1.69 or later is required"));
-        }
         check(nghttp2_session_callbacks_new(&mut callbacks))?;
         install(callbacks);
         let status = nghttp2_option_new(&mut options);

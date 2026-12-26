@@ -60,9 +60,16 @@ The first use of a global HTTP agent on a program loop registers one end action 
 
 ## HTTP/2
 
-The host library nghttp2 (MIT, ABI 14) owns frame validation, HPACK and flow control. A session requires 1.69 or later. Version 1.68 closes the whole connection for a request with an empty path or a status field. Starting with 1.69 the reset affects only the offending stream. Ubuntu's 1.68.0 and the 1.68.1 bundled with libnghttp2-sys 0.1.13 are too old. The Rust bindings therefore call the host library directly and check its version at session creation.
+nghttp2 1.72.0 (MIT) owns frame validation, HPACK and flow control. With
+1.68 an invalid request can close the whole connection. The bundled
+version confines the reset to the offending stream.
 
-Install a recent libnghttp2 development package or use a conda-forge environment with `libnghttp2>=1.69`. Check `pkg-config --modversion libnghttp2`. For a separate prefix, add its lib/pkgconfig directory to PKG_CONFIG_PATH and pass `-L native=/absolute/prefix/lib` in RUSTFLAGS for Cargo. Include that lib directory in LD_LIBRARY_PATH on Linux or DYLD_LIBRARY_PATH on macOS when running the program.
+Before packing, verify the upstream archive against the same SHA-256
+as node-csharp. Include its unchanged lib directory and COPYING in the
+npm package. Cargo builds the C sources with cc only for the http2
+feature and links them statically with hidden symbols. This needs the
+host C toolchain. Cargo never downloads the archive or probes a system
+nghttp2 installation.
 
 The session retains its callback state until nghttp2 releases the session. Input callbacks copy fields and data into ordered events. The connection receives credit immediately and the stream receives credit on consumption. A pending write owns its bytes through the last read callback or stream close.
 
