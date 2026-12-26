@@ -53,3 +53,5 @@ OpenSSL 3 (Apache-2.0) provides TLS. The openssl, openssl-sys and foreign-types 
 ## HTTP
 
 HTTP and HTTPS use the same Tsonic message parser and stream machinery. A Rust agent stores active handles, a generation and a shared idle pool. Destroying the agent closes both sets and advances the generation. HTTPS includes SHA-256 digests of credential material in the pool key using OpenSSL. httpdate (MIT or Apache-2.0) formats UTC response dates once per second per program thread. The structure check compares every shared Rust network source against its recorded globals-rust revision.
+
+The first use of a global HTTP agent on a program loop registers one end action for both agents. It closes tracked and pooled sockets before thread-local destruction. A lookup before a loop exists defers registration to use inside the loop.
