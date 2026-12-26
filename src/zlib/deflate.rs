@@ -143,7 +143,7 @@ impl Deflate {
             Err(Error::other("Z_NEED_DICT: Bad dictionary"))
         }
     }
-    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [u8]) -> Result<usize> {
+    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [std::mem::MaybeUninit<u8>]) -> Result<usize> {
         let input = &data[c.offset..];
         if self.detect && !input.is_empty() {
             self.members = input[0] == 31;
@@ -164,7 +164,7 @@ impl Deflate {
         let n = input.len().min(u32::MAX as usize) as u32;
         self.stream.next_in = input.as_ptr().cast_mut();
         self.stream.avail_in = n;
-        self.stream.next_out = out.as_mut_ptr();
+        self.stream.next_out = out.as_mut_ptr().cast();
         self.stream.avail_out = out.len() as u32;
         let status = loop {
             // Both ranges are live, separate and bounded. zlib only reads next_in.

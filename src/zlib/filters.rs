@@ -101,12 +101,23 @@ impl Engine {
             _ => Self::Z(Deflate::open(o, d)?),
         })
     }
-    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [u8]) -> Result<usize> {
+    pub(super) fn process(
+        &mut self, data: &[u8], c: &mut Cursor, block: &mut Vec<u8>, chunk: usize,
+    ) -> Result<usize> {
+        if let Self::Z(z) = self {
+            let written = z.process(data, c, &mut block.spare_capacity_mut()[..chunk])?;
+            // zlib initializes exactly chunk - avail_out bytes on success.
+            // The caller supplies an empty block and retries only after zero output.
+            unsafe { block.set_len(written) };
+            return Ok(written);
+        }
+        // The Rust codecs require initialized slices.
+        block.resize(chunk, 0);
+        let out = block.as_mut_slice();
         let mut n = data.len() - c.offset;
         let mut space = out.len();
         let mut written = 0;
         match self {
-            Self::Z(z) => return z.process(data, c, out),
             Self::Br(b) => {
                 let op = if c.finish {
                     BROTLI_OPERATION_FINISH

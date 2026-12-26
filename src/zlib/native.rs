@@ -88,10 +88,10 @@ impl NativeCodec {
         if self.cursor.done {
             return Ok(None);
         }
-        let mut block = vec![0; self.chunk];
+        let mut block = Vec::with_capacity(self.chunk);
         loop {
             let before = self.cursor.offset;
-            let written = self.engine.process(data, &mut self.cursor, &mut block)?;
+            let written = self.engine.process(data, &mut self.cursor, &mut block, self.chunk)?;
             if written != 0 {
                 block.truncate(written);
                 return Ok(Some(block));
