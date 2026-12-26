@@ -49,3 +49,7 @@ The c-ares crate (MIT) uses c-ares-sys (MIT) to link a system installation via p
 The address, socket, TLS and idle connection files are pinned from globals-rust. socket2 (MIT or Apache-2.0) provides nonblocking TCP, Unix streams, UDP and multicast. Runtime waits own readiness registration. Tsonic owns retries, flow control, events and shutdown. Per-thread defaults and pools live on the program thread.
 
 OpenSSL 3 (Apache-2.0) provides TLS. The openssl, openssl-sys and foreign-types crates (MIT or Apache-2.0) expose its operations and borrowed handles. Peer metadata belongs to the negotiated session. No application callback runs inside the OpenSSL ClientHello callback.
+
+## HTTP
+
+HTTP and HTTPS use the same Tsonic message parser and stream machinery. A Rust agent stores active handles, a generation and a shared idle pool. Destroying the agent closes both sets and advances the generation. HTTPS includes SHA-256 digests of credential material in the pool key using OpenSSL. httpdate (MIT or Apache-2.0) formats UTC response dates once per second per program thread. The structure check compares every shared Rust network source against its recorded globals-rust revision.

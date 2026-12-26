@@ -39,3 +39,8 @@
 #[path = "net/options.rs"] pub mod net_options;
 #[path = "tls/handles.rs"] pub mod tls_handles;
 #[path = "tls.rs"] pub mod tls;
+#[path = "network/framing.rs"] pub mod network_framing;
+#[path = "network/pool.rs"] pub mod network_pool;
+#[path = "http/clock.rs"] pub mod http_clock;
+#[path = "http/pool.rs"] pub mod http_pool;
+#[path = "crypto/native.rs"] pub mod crypto_native;

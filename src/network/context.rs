@@ -27,6 +27,7 @@ pub(crate) fn version(v: i32) -> SslVersion {
     }
 }
 struct Config {
+    session_id: openssl::sha::Sha256,
     builder: Option<SslContextBuilder>,
     context: Option<SslContext>,
     policy: Policy,
@@ -53,6 +54,10 @@ impl NativeContext {
         let mut b = self.0.borrow_mut();
         if b.policy.min > b.policy.max {
             return Err(invalid());
+        }
+        if b.policy.server && b.builder.is_some() {
+            let id = b.session_id.clone().finish();
+            b.builder.as_mut().unwrap().set_session_id_context(&id)?;
         }
         if let Some(builder) = b.builder.take() {
             b.context = Some(builder.build())
@@ -90,7 +95,10 @@ pub fn tlsContext(
         crate::network_tls::callbacks(&mut b)?;
     }
     b.set_verify_callback(policy.verify(), move |ok, _| ok || !strict);
+    let mut session_id = openssl::sha::Sha256::new();
+    session_id.update(&[request as u8, strict as u8]);
     Ok(NativeContext(Rc::new(RefCell::new(Config {
+        session_id,
         builder: Some(b),
         context: None,
         policy,
@@ -116,6 +124,7 @@ pub fn contextAlpn(c: &NativeContext, names: Vec<u8>) -> io::Result<()> {
 }
 pub fn contextCertificates(c: &NativeContext, text: &str, authority: bool) -> io::Result<()> {
     let server = c.0.borrow().policy.server;
+    let mut digest = c.0.borrow().session_id.clone();
     c.edit(|b| {
         let mut certs = X509::stack_from_pem(text.as_bytes())?.into_iter();
         if certs.len() == 0 {
@@ -128,6 +137,7 @@ pub fn contextCertificates(c: &NativeContext, text: &str, authority: bool) -> io
             if authority {
                 if server {
                     b.add_client_ca(&cert)?;
+                    digest.update(&cert.to_der()?);
                 }
                 b.cert_store_mut().add_cert(cert)?;
             } else {
@@ -135,7 +145,9 @@ pub fn contextCertificates(c: &NativeContext, text: &str, authority: bool) -> io
             }
         }
         Ok(())
-    })
+    })?;
+    c.0.borrow_mut().session_id = digest;
+    Ok(())
 }
 pub fn contextKey(c: &NativeContext, text: &str, pass: &str) -> io::Result<()> {
     // Always supply a password so OpenSSL never opens an interactive prompt.
