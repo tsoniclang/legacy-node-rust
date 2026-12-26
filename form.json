@@ -213,11 +213,16 @@
             "src/util/inspect.ts",
             "src/util/numbers.ts",
             "src/util/options.ts",
-            "src/util/terminal.ts"
+            "src/util/terminal.ts",
+            "src/zlib.ts",
+            "src/zlib/native.rules.json",
+            "src/zlib/native.ts",
+            "src/zlib/options.ts",
+            "src/zlib/stream.ts"
         ]
     },
     "globals-rust": {
-        "commit": "d815b21f79b9679a5fdbd3e29e5f72fb573e5a41",
+        "commit": "623711ca853f5109c52c3e9b164f3029d2c82344",
         "files": [
             "src/events/wake.rs",
             "src/intl/icu.rs",

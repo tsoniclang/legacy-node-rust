@@ -149,6 +149,9 @@
         "util/inspect",
         "util/numbers",
         "util/options",
-        "util/terminal"
+        "util/terminal",
+        "zlib/native",
+        "zlib/options",
+        "zlib/stream"
     ]
 }

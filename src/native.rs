@@ -51,3 +51,4 @@
 #[cfg(feature = "crypto")] #[path = "crypto/transform.rs"] pub mod crypto_transform;
 #[cfg(feature = "crypto")] #[path = "crypto/keys.rs"] pub mod crypto_keys;
 #[cfg(feature = "crypto")] #[path = "crypto/kdf.rs"] pub mod crypto_kdf;
+#[cfg(feature = "zlib")] #[path = "zlib/native.rs"] pub mod zlib_native;
