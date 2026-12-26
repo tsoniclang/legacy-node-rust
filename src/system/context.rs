@@ -65,8 +65,28 @@ pub fn workerIdentity() -> i32 {
     }
 }
 pub fn takeWorkerChannel() -> i32 {
-    PARENT
+    let fd = PARENT
         .get_or_init(channel)
         .as_ref()
-        .map_or(-1, |fd| fd.swap(-1, Ordering::AcqRel))
+        .map_or(-1, |fd| fd.swap(-1, Ordering::AcqRel));
+    if fd >= 0 {
+        CLAIM.store(fd, Ordering::Release)
+    }
+    fd
+}
+static CLAIM: AtomicI32 = AtomicI32::new(-1);
+#[cfg(feature = "worker_threads")]
+pub(crate) fn claim(fd: i32) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    if fd < 3
+        || CLAIM
+            .compare_exchange(fd, -1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return Err(io::Error::other(
+            "ERR_INVALID_ARG_VALUE: Unknown worker channel",
+        ));
+    }
+    // Only the descriptor verified by channel() and taken once can be claimed.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }

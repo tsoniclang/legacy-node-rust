@@ -109,3 +109,13 @@ notifications for standard descriptors exclude pipes.
 The globals errno table also supplies os.constants.errno, child launch
 codes and filesystem and process errors. Sockets classify retryable
 errors first. Relative listeners keep the directory open across chdir.
+
+### Workers
+
+A worker is a child executable, using the same argument, environment
+and pipe handling as child_process. It inherits one end of a Unix socket
+pair. The other end sends the initial frame. rustix (MIT or Apache-2.0)
+provides sendmsg, recvmsg and poll under the worker_threads feature.
+Frames carry a tag, a four-byte little-endian length, payload and at most
+one transferred port. A queued write owns the transferred descriptor
+until the first successful send. Broadcast rooms live on the program thread.
