@@ -33,3 +33,9 @@
 #[path = "url/params.rs"] pub mod url_params;
 #[path = "dns/native.rs"] pub mod dns_native;
 #[path = "network/address.rs"] pub mod network_address;
+#[path = "network/socket.rs"] pub mod network_socket;
+#[path = "network/context.rs"] pub mod network_context;
+#[path = "network/tls.rs"] pub mod network_tls;
+#[path = "net/options.rs"] pub mod net_options;
+#[path = "tls/handles.rs"] pub mod tls_handles;
+#[path = "tls.rs"] pub mod tls;

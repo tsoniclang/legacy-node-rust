@@ -43,3 +43,9 @@ The idna adapter uses ICU4X data and libraries under Unicode-3.0.
 ## DNS
 
 The c-ares crate (MIT) uses c-ares-sys (MIT) to link a system installation via pkg-config or build the bundled C library when unavailable. The record API requires c-ares 1.34 or newer. The C library (MIT) owns packets, retry policy and record parsing. Each query snapshots resolver options in a private channel. The shared Tsonic wait races its sockets, deadline and cancellation. Dropping the final query releases the channel and its answer. Host lookup and service names use the system resolver on the runtime worker pool.
+
+## Network
+
+The address, socket, TLS and idle connection files are pinned from globals-rust. socket2 (MIT or Apache-2.0) provides nonblocking TCP, Unix streams, UDP and multicast. Runtime waits own readiness registration. Tsonic owns retries, flow control, events and shutdown. Per-thread defaults and pools live on the program thread.
+
+OpenSSL 3 (Apache-2.0) provides TLS. The openssl, openssl-sys and foreign-types crates (MIT or Apache-2.0) expose its operations and borrowed handles. Peer metadata belongs to the negotiated session. No application callback runs inside the OpenSSL ClientHello callback.

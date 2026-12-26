@@ -1,0 +1,346 @@
+use crate::network_address::NativeAddress;
+use socket2::{Domain, Socket, TcpKeepalive, Type};
+use std::{
+    cell::RefCell,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, Shutdown, SocketAddr},
+    os::unix::{fs::MetadataExt, io::AsRawFd},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
+use tsonic_runtime::wait;
+
+struct State {
+    socket: Socket,
+    family: i32,
+    bound: Option<(PathBuf, u64, u64)>,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        let _ = wait::interrupt(self.socket.as_raw_fd());
+        if let Some((path, dev, ino)) = &self.bound
+            && let Ok(m) = path.symlink_metadata()
+            && m.dev() == *dev
+            && m.ino() == *ino
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+#[derive(Clone)]
+pub struct NativeSocket(Rc<RefCell<Option<State>>>);
+impl PartialEq for NativeSocket {
+    fn eq(&self, b: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &b.0)
+    }
+}
+impl NativeSocket {
+    pub(crate) fn wrap(socket: Socket, family: i32) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Ok(Self(Rc::new(RefCell::new(Some(State {
+            socket,
+            family,
+            bound: None,
+        })))))
+    }
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&Socket) -> io::Result<T>) -> io::Result<T> {
+        let b = self.0.borrow();
+        let s = b.as_ref().ok_or_else(closed)?;
+        f(&s.socket)
+    }
+    fn family(&self) -> i32 {
+        self.0.borrow().as_ref().map_or(-1, |s| s.family)
+    }
+}
+fn closed() -> io::Error {
+    io::Error::from_raw_os_error(libc::EBADF)
+}
+fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match call() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            r => return r,
+        }
+    }
+}
+fn attempt<T>(call: impl FnMut() -> io::Result<T>) -> io::Result<Option<T>> {
+    match retry(call) {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        r => r.map(Some),
+    }
+}
+fn gone(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(libc::ECONNRESET | libc::ENOTCONN))
+}
+pub fn socketOpen(family: i32, datagram: bool) -> io::Result<NativeSocket> {
+    let domain = match family {
+        4 => Domain::IPV4,
+        6 => Domain::IPV6,
+        _ => Domain::UNIX,
+    };
+    NativeSocket::wrap(
+        Socket::new(
+            domain,
+            if datagram { Type::DGRAM } else { Type::STREAM },
+            None,
+        )?,
+        family,
+    )
+}
+pub fn socketClosed(s: &NativeSocket) -> bool {
+    s.0.borrow().is_none()
+}
+pub fn socketClose(s: &NativeSocket) {
+    s.0.borrow_mut().take();
+}
+pub fn socketIdle(s: &NativeSocket) -> bool {
+    matches!(s.with(|fd|retry(||fd.peek(&mut [std::mem::MaybeUninit::uninit()]))),Err(e) if e.kind()==io::ErrorKind::WouldBlock)
+}
+pub fn socketBind(s: &NativeSocket, a: &NativeAddress) -> io::Result<()> {
+    let mut b = s.0.borrow_mut();
+    let state = b.as_mut().ok_or_else(closed)?;
+    state.socket.bind(&a.0)?;
+    if let Some(p) = a.0.as_pathname()
+        && let Ok(m) = p.symlink_metadata()
+    {
+        state.bound = Some((p.to_owned(), m.dev(), m.ino()));
+    }
+    Ok(())
+}
+pub fn socketName(s: &NativeSocket, peer: bool) -> io::Result<NativeAddress> {
+    s.with(if peer {
+        Socket::peer_addr
+    } else {
+        Socket::local_addr
+    })
+    .map(Into::into)
+}
+pub fn socketListen(s: &NativeSocket, n: i32) -> io::Result<()> {
+    s.with(|fd| fd.listen(n))
+}
+pub fn socketAccept(s: &NativeSocket) -> io::Result<Option<NativeSocket>> {
+    s.with(|fd| attempt(|| fd.accept()))?
+        .map(|(socket, _)| NativeSocket::wrap(socket, s.family()))
+        .transpose()
+}
+pub fn socketStart(s: &NativeSocket, a: &NativeAddress) -> io::Result<bool> {
+    match s.with(|fd| fd.connect(&a.0)) {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EINPROGRESS | libc::EINTR | libc::EALREADY)
+            ) =>
+        {
+            Ok(false)
+        }
+        r => r.map(|_| true),
+    }
+}
+pub fn socketConnected(s: &NativeSocket) -> io::Result<()> {
+    s.with(Socket::take_error)?.map_or(Ok(()), Err)
+}
+pub fn socketDisconnect(s: &NativeSocket) -> io::Result<()> {
+    s.with(|fd| {
+        // A zeroed sockaddr with AF_UNSPEC disconnects a UDP peer. The kernel copies it during connect.
+        unsafe {
+            let a: libc::sockaddr = std::mem::zeroed();
+            if libc::connect(fd.as_raw_fd(), &a, size_of_val(&a) as _) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    })
+}
+pub fn socketEnd(s: &NativeSocket, closing: bool) -> io::Result<()> {
+    match s.with(|fd| fd.shutdown(Shutdown::Write)) {
+        Err(e) if closing && gone(&e) => Ok(()),
+        r => r,
+    }
+}
+pub async fn socketDelay(ms: u32) -> io::Result<()> {
+    wait::sleep(Duration::from_millis(ms.into()))
+        .map_err(io::Error::other)?
+        .await
+        .map_err(io::Error::other)
+}
+async fn ready(s: NativeSocket, read: bool) -> io::Result<()> {
+    let fd = s.with(|fd| Ok(fd.as_raw_fd()))?;
+    if read {
+        wait::readable(fd)
+            .map_err(io::Error::other)?
+            .await
+            .map_err(io::Error::other)?;
+    } else {
+        wait::writable(fd)
+            .map_err(io::Error::other)?
+            .await
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+pub fn socketReadable(s: &NativeSocket) -> impl Future<Output = io::Result<()>> + use<> {
+    ready(s.clone(), true)
+}
+pub fn socketWritable(s: &NativeSocket) -> impl Future<Output = io::Result<()>> + use<> {
+    ready(s.clone(), false)
+}
+pub fn socketRead(s: &NativeSocket, count: u32, closing: bool) -> io::Result<Option<Vec<u8>>> {
+    let mut buf = vec![0; count as usize];
+    match s.with(|mut fd| attempt(|| fd.read(&mut buf))) {
+        Ok(Some(n)) => {
+            buf.truncate(n);
+            Ok(Some(buf))
+        }
+        Ok(None) => Ok(None),
+        Err(e) if closing && gone(&e) => Ok(Some(vec![])),
+        Err(e) => Err(e),
+    }
+}
+pub fn socketWrite(s: &NativeSocket, b: &[u8], off: u32) -> io::Result<u32> {
+    let rest = b
+        .get(off as usize..)
+        .ok_or_else(|| io::Error::other("ERR_OUT_OF_RANGE: Offset exceeds byte count"))?;
+    if rest.is_empty() {
+        return Ok(0);
+    }
+    match s.with(|mut fd| attempt(|| fd.write(rest)))? {
+        Some(0) => Err(io::ErrorKind::WriteZero.into()),
+        n => Ok(n.unwrap_or(0) as u32),
+    }
+}
+pub fn socketReuse(s: &NativeSocket, port: bool) -> io::Result<()> {
+    s.with(|fd| {
+        fd.set_reuse_address(true)?;
+        if port {
+            fd.set_reuse_port(true)?;
+        }
+        Ok(())
+    })
+}
+pub fn socketOnlyV6(s: &NativeSocket, on: bool) -> io::Result<()> {
+    s.with(|fd| fd.set_only_v6(on))
+}
+pub fn socketNoDelay(s: &NativeSocket, on: bool) -> io::Result<()> {
+    if s.family() == 0 {
+        return Ok(());
+    }
+    s.with(|fd| fd.set_tcp_nodelay(on))
+}
+pub fn socketKeepAlive(s: &NativeSocket, on: bool, ms: u32) -> io::Result<()> {
+    s.with(|fd| {
+        fd.set_keepalive(on)?;
+        if on && ms >= 1000 {
+            fd.set_tcp_keepalive(
+                &TcpKeepalive::new()
+                    .with_time(Duration::from_secs((ms / 1000).into()))
+                    .with_interval(Duration::from_secs(1))
+                    .with_retries(10),
+            )?;
+        }
+        Ok(())
+    })
+}
+pub fn socketReset(s: &NativeSocket) -> io::Result<()> {
+    s.with(|fd| fd.set_linger(Some(Duration::ZERO)))
+}
+pub fn socketSetBuffer(s: &NativeSocket, send: bool, size: u32) -> io::Result<()> {
+    s.with(|fd| {
+        if send {
+            fd.set_send_buffer_size(size as usize)
+        } else {
+            fd.set_recv_buffer_size(size as usize)
+        }
+    })
+}
+pub fn socketGetBuffer(s: &NativeSocket, send: bool) -> io::Result<u32> {
+    s.with(if send {
+        Socket::send_buffer_size
+    } else {
+        Socket::recv_buffer_size
+    })
+    .map(|v| v as u32)
+}
+pub fn socketTTL(s: &NativeSocket, ttl: u32, multi: bool) -> io::Result<()> {
+    s.with(|fd| match (s.family(), multi) {
+        (6, true) => fd.set_multicast_hops_v6(ttl),
+        (6, false) => fd.set_unicast_hops_v6(ttl),
+        (_, true) => fd.set_multicast_ttl_v4(ttl),
+        _ => fd.set_ttl_v4(ttl),
+    })
+}
+pub fn socketFlag(s: &NativeSocket, broadcast: bool, on: bool) -> io::Result<()> {
+    s.with(|fd| {
+        if broadcast {
+            fd.set_broadcast(on)
+        } else if s.family() == 6 {
+            fd.set_multicast_loop_v6(on)
+        } else {
+            fd.set_multicast_loop_v4(on)
+        }
+    })
+}
+pub fn socketMembership(
+    s: &NativeSocket,
+    g: &NativeAddress,
+    local: Option<NativeAddress>,
+    add: bool,
+) -> io::Result<()> {
+    let local = local.and_then(|v| v.0.as_socket());
+    s.with(|fd| match g.0.as_socket() {
+        Some(SocketAddr::V4(a)) => {
+            let ip = match local {
+                Some(SocketAddr::V4(l)) => *l.ip(),
+                _ => Ipv4Addr::UNSPECIFIED,
+            };
+            if add {
+                fd.join_multicast_v4(a.ip(), &ip)
+            } else {
+                fd.leave_multicast_v4(a.ip(), &ip)
+            }
+        }
+        Some(SocketAddr::V6(a)) => {
+            let scope = match local {
+                Some(SocketAddr::V6(l)) => l.scope_id(),
+                _ => a.scope_id(),
+            };
+            if add {
+                fd.join_multicast_v6(a.ip(), scope)
+            } else {
+                fd.leave_multicast_v6(a.ip(), scope)
+            }
+        }
+        None => Err(io::ErrorKind::InvalidInput.into()),
+    })
+}
+#[derive(Clone)]
+pub struct NativePacket(Rc<(NativeAddress, Vec<u8>)>);
+impl PartialEq for NativePacket {
+    fn eq(&self, b: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &b.0)
+    }
+}
+pub fn packetAddress(p: &NativePacket) -> NativeAddress {
+    p.0.0.clone()
+}
+pub fn packetData(p: &NativePacket) -> Vec<u8> {
+    p.0.1.clone()
+}
+pub fn socketReceive(s: &NativeSocket) -> io::Result<Option<NativePacket>> {
+    let mut buf = Vec::<u8>::with_capacity(65536);
+    let Some((n, a)) = s.with(|fd| attempt(|| fd.recv_from(buf.spare_capacity_mut())))? else {
+        return Ok(None);
+    };
+    // recv_from initializes the reported prefix of the spare capacity.
+    unsafe { buf.set_len(n) }
+    Ok(Some(NativePacket(Rc::new((a.into(), buf)))))
+}
+pub fn socketSend(s: &NativeSocket, b: &[u8], dest: Option<NativeAddress>) -> io::Result<bool> {
+    Ok(s.with(|fd| {
+        attempt(|| match &dest {
+            Some(a) => fd.send_to(b, &a.0),
+            None => fd.send(b),
+        })
+    })?
+    .is_some())
+}
