@@ -126,9 +126,18 @@ fn dispatch(
     for id in ids(&owner, kind) {
         let h = owner.0.handlers.borrow().get(&id).map(|(_, h)| h.clone());
         if let Some(h) = h {
-            let mut listener = h
-                .try_borrow_mut()
-                .map_err(|_| Failure::new("Recursive listener invocation".into(), "node:events"))?;
+            let Ok(mut listener) = h.try_borrow_mut() else {
+                // A port can close inside its message callback. Each private
+                // listener handles one kind of notification, so only the other
+                // listeners can handle the nested event.
+                if matches!(kind, Private(_)) {
+                    continue;
+                }
+                return Err(Failure::new(
+                    "Recursive listener invocation".into(),
+                    "node:events",
+                ));
+            };
             call(&mut listener)?;
             called = true
         }
