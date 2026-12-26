@@ -31,3 +31,5 @@
 #[path = "intl/icu.rs"] pub mod intl_icu;
 #[path = "url/host.rs"] pub mod url_host;
 #[path = "url/params.rs"] pub mod url_params;
+#[path = "dns/native.rs"] pub mod dns_native;
+#[path = "network/address.rs"] pub mod network_address;

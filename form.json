@@ -9,6 +9,14 @@
             "src/console/format.ts",
             "src/console/state.rules.json",
             "src/console/state.ts",
+            "src/dns.ts",
+            "src/dns/answers.ts",
+            "src/dns/native.rules.json",
+            "src/dns/native.ts",
+            "src/dns/platform.ts",
+            "src/dns/promises.ts",
+            "src/dns/records.ts",
+            "src/dns/wait.ts",
             "src/events.ts",
             "src/events/registry.rules.json",
             "src/events/registry.ts",
@@ -39,6 +47,8 @@
             "src/fs/watcher.ts",
             "src/intl/icu.rules.json",
             "src/intl/icu.ts",
+            "src/network/address.rules.json",
+            "src/network/address.ts",
             "src/os.rules.json",
             "src/os.ts",
             "src/os/constants.ts",
@@ -124,10 +134,11 @@
         ]
     },
     "globals-rust": {
-        "commit": "33ccddabb64bfe2bbc4a9ab2de8dce66060fe5e3",
+        "commit": "97e9e702c66dd009f076909a21d13f93334c07ef",
         "files": [
             "src/events/wake.rs",
             "src/intl/icu.rs",
+            "src/network/address.rs",
             "src/text/base64.rs",
             "src/timers/handles.rs",
             "src/url/host.rs"

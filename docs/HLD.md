@@ -39,3 +39,7 @@ Linux registers one inotify queue per watch and follows descendant directories f
 The pinned Tsonic parser owns URL syntax. The host converter uses the idna crate (MIT or Apache-2.0) for nontransitional UTS 46 processing without DNS length checks. The Node wrapper retains its parameter handle across URL assignment. Replacing a query refreshes that handle and clears its mutation flag.
 
 The idna adapter uses ICU4X data and libraries under Unicode-3.0.
+
+## DNS
+
+The c-ares crate (MIT) uses c-ares-sys (MIT) to link a system installation via pkg-config or build the bundled C library when unavailable. The record API requires c-ares 1.34 or newer. The C library (MIT) owns packets, retry policy and record parsing. Each query snapshots resolver options in a private channel. The shared Tsonic wait races its sockets, deadline and cancellation. Dropping the final query releases the channel and its answer. Host lookup and service names use the system resolver on the runtime worker pool.
