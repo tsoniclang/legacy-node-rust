@@ -137,6 +137,9 @@ pub fn failedFile(port: &Adoption, error: String) {
     s.request = None;
     if !s.closed {
         s.error = Some(error);
+        if s.auto && port.owns {
+            s.file = None;
+        }
     }
     drop(s);
     notify(port)
@@ -294,6 +297,9 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
         };
         if n == 0 {
             s.eof = true;
+            if s.auto && port.owns {
+                s.pipe = None;
+            }
             return Ok(None);
         }
         bytes.truncate(n);
@@ -366,16 +372,18 @@ pub fn writeSome(port: &Adoption, data: &[u8], offset: u32) -> io::Result<u32> {
     }
     let bytes = data.get(offset as usize..).ok_or_else(closed)?;
     let part = &bytes[..bytes.len().min(4096)];
-    let r = if let Some(file) = port.state.borrow().pipe.as_ref() {
-        (&*file).write(part)
-    } else if fd == 1 {
-        io::stdout().write(part)
-    } else {
-        io::stderr().write(part)
-    };
-    match r {
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
-        x => x.map(|n| n as u32),
+    loop {
+        // SAFETY: the port keeps fd valid and part readable through write.
+        let n = unsafe { libc::write(fd, part.as_ptr().cast(), part.len()) };
+        if n >= 0 {
+            return Ok(n as u32);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return Ok(0),
+            _ => return Err(error),
+        }
     }
 }
 /// tsonic:loop

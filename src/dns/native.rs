@@ -137,7 +137,7 @@ impl ResolverRef {
 pub fn resolverSetLocalAddressNative(
     r: &ResolverRef,
     ipv4: &str,
-    ipv6: Option<String>,
+    ipv6: &Option<tsonic_runtime::Text>,
 ) -> io::Result<()> {
     r.0.borrow_mut().local = Some((
         ipv4.parse()
@@ -152,7 +152,7 @@ pub fn resolverSetLocalAddressNative(
 fn invalid_server() -> io::Error {
     io::Error::other("ERR_INVALID_IP_ADDRESS: Invalid DNS server address")
 }
-pub fn resolverSetServersNative(r: &ResolverRef, servers: &[String]) -> io::Result<()> {
+pub fn resolverSetServersNative(r: &ResolverRef, servers: &[tsonic_runtime::Text]) -> io::Result<()> {
     if servers
         .iter()
         .any(|s| s.is_empty() || s.contains([',', '\0']))
@@ -160,12 +160,13 @@ pub fn resolverSetServersNative(r: &ResolverRef, servers: &[String]) -> io::Resu
         return Err(invalid_server());
     }
 
+    let servers: Vec<_> = servers.iter().map(ToString::to_string).collect();
     let q = open(&r.0.borrow())?;
     q.0.channel
         .borrow_mut()
-        .set_servers(servers)
+        .set_servers(&servers)
         .map_err(|_| invalid_server())?;
-    r.0.borrow_mut().servers = Some(servers.to_vec());
+    r.0.borrow_mut().servers = Some(servers);
     Ok(())
 }
 fn reverse(name: &str) -> io::Result<String> {
@@ -325,9 +326,9 @@ pub fn answerNumber(q: &Query, i: u32, key: u32) -> io::Result<u32> {
         (SOA, 6) => r.get_u32(SOA_EXPIRE),
         (SOA, 7) => r.get_u32(SOA_MINIMUM),
         (MX, 1) => r.get_u16(MX_PREFERENCE).into(),
-        (SRV, 1) => r.get_u16(SRV_PRIORITY).into(),
-        (SRV, 2) => r.get_u16(SRV_WEIGHT).into(),
-        (SRV, 3) => r.get_u16(SRV_PORT).into(),
+        (SRV, 2) => r.get_u16(SRV_PRIORITY).into(),
+        (SRV, 3) => r.get_u16(SRV_WEIGHT).into(),
+        (SRV, 4) => r.get_u16(SRV_PORT).into(),
         (NAPTR, 1) => r.get_u16(NAPTR_ORDER).into(),
         (NAPTR, 2) => r.get_u16(NAPTR_PREFERENCE).into(),
         (TLSA, 1) => r.get_u8(TLSA_CERT_USAGE).into(),
@@ -346,7 +347,7 @@ pub fn answerText(q: &Query, i: u32, key: u32) -> io::Result<String> {
         (MX, 2) => MX_EXCHANGE,
         (SOA, 1) => SOA_MNAME,
         (SOA, 2) => SOA_RNAME,
-        (SRV, 4) => SRV_TARGET,
+        (SRV, 5) => SRV_TARGET,
         (NAPTR, 3) => NAPTR_FLAGS,
         (NAPTR, 4) => NAPTR_SERVICES,
         (NAPTR, 5) => NAPTR_REGEXP,
