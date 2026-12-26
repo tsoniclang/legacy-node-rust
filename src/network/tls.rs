@@ -17,7 +17,7 @@ struct Hello {
     name: String,
     offered: Vec<u8>,
     protocols: Vec<u8>,
-    selection: std::sync::Mutex<Option<(SslContext, Policy, Vec<u8>, bool)>>,
+    selection: std::sync::Mutex<Option<(SslContext, Policy, Option<Vec<u8>>)>>,
 }
 fn slot() -> Index<Ssl, Hello> {
     static INDEX: OnceLock<Index<Ssl, Hello>> = OnceLock::new();
@@ -66,9 +66,12 @@ fn choose(ssl: &mut SslRef) -> Result<ClientHelloResponse, ErrorStack> {
         return Ok(ClientHelloResponse::RETRY);
     }
     let choice = h.selection.lock().unwrap().take();
-    if let Some((context, p, names, required)) = choice {
-        h.protocols = names;
-        h.required = required;
+    if let Some((context, p, selection)) = choice {
+        // Choosing a certificate by SNI leaves the server's ALPN list intact.
+        if let Some(names) = selection {
+            h.protocols = names;
+            h.required = true;
+        }
         ssl.set_ssl_context(&context)?;
         ssl.set_min_proto_version(Some(version(p.min)))?;
         ssl.set_max_proto_version(Some(version(p.max)))?;
@@ -353,15 +356,14 @@ pub fn tlsSelect(
     required: bool,
 ) -> io::Result<()> {
     let mut state = s.0.borrow_mut();
-    let (ctx, p, names) = c.snapshot()?;
+    let (ctx, p, _) = c.snapshot()?;
     if state.status != 11 || !p.server {
         return Err(invalid());
     }
     validate(&protocols)?;
     state.policy = p;
     let h = state.hello();
-    *h.selection.lock().unwrap() =
-        Some((ctx, p, if required { protocols } else { names }, required));
+    *h.selection.lock().unwrap() = Some((ctx, p, required.then_some(protocols)));
     Ok(())
 }
 pub fn tlsReject(s: &NativeSession) {
