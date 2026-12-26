@@ -44,3 +44,5 @@
 #[path = "http/clock.rs"] pub mod http_clock;
 #[path = "http/pool.rs"] pub mod http_pool;
 #[path = "crypto/native.rs"] pub mod crypto_native;
+#[path = "http2/engine.rs"] pub mod http2_engine;
+#[path = "http2/frames.rs"] mod http2_frames;
