@@ -227,8 +227,23 @@ pub fn socketDisconnect(s: &NativeSocket) -> io::Result<()> {
         // A zeroed sockaddr with AF_UNSPEC disconnects a UDP peer. The kernel copies it during connect.
         unsafe {
             let a: libc::sockaddr = std::mem::zeroed();
+            #[cfg(target_os = "macos")]
+            let a = libc::sockaddr {
+                sa_len: size_of_val(&a) as u8,
+                ..a
+            };
             if libc::connect(fd.as_raw_fd(), &a, size_of_val(&a) as _) < 0 {
-                return Err(io::Error::last_os_error());
+                let e = io::Error::last_os_error();
+                // Darwin can disconnect and still report a family error.
+                #[cfg(target_os = "macos")]
+                if matches!(e.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EINVAL))
+                    && fd
+                        .peer_addr()
+                        .is_err_and(|p| p.raw_os_error() == Some(libc::ENOTCONN))
+                {
+                    return Ok(());
+                }
+                return Err(e);
             }
         }
         Ok(())
@@ -343,10 +358,37 @@ pub fn socketGetBuffer(s: &NativeSocket, send: bool) -> io::Result<u32> {
     })
     .map(|v| v as u32)
 }
+#[cfg(target_os = "macos")]
+fn multicast_byte(fd: &Socket, option: i32, value: u8) -> io::Result<()> {
+    // Darwin ip(4) specifies u_char for IP_MULTICAST_TTL and IP_MULTICAST_LOOP.
+    // setsockopt copies the single live byte before returning.
+    let status = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::IPPROTO_IP,
+            option,
+            std::ptr::from_ref(&value).cast(),
+            1,
+        )
+    };
+    if status < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
 pub fn socketTTL(s: &NativeSocket, ttl: u32, multi: bool) -> io::Result<()> {
     s.with(|fd| match (s.family(), multi) {
         (6, true) => fd.set_multicast_hops_v6(ttl),
         (6, false) => fd.set_unicast_hops_v6(ttl),
+        #[cfg(target_os = "macos")]
+        (_, true) => multicast_byte(
+            fd,
+            libc::IP_MULTICAST_TTL,
+            ttl.try_into()
+                .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?,
+        ),
+        #[cfg(not(target_os = "macos"))]
         (_, true) => fd.set_multicast_ttl_v4(ttl),
         _ => fd.set_ttl_v4(ttl),
     })
@@ -358,7 +400,14 @@ pub fn socketFlag(s: &NativeSocket, broadcast: bool, on: bool) -> io::Result<()>
         } else if s.family() == 6 {
             fd.set_multicast_loop_v6(on)
         } else {
-            fd.set_multicast_loop_v4(on)
+            #[cfg(target_os = "macos")]
+            {
+                multicast_byte(fd, libc::IP_MULTICAST_LOOP, u8::from(on))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                fd.set_multicast_loop_v4(on)
+            }
         }
     })
 }
@@ -368,6 +417,11 @@ pub fn socketMembership(
     local: Option<NativeAddress>,
     add: bool,
 ) -> io::Result<()> {
+    if s.family() != crate::network_address::addressFamily(g) {
+        return Err(io::Error::other(
+            "EINVAL: Multicast group has a different address family",
+        ));
+    }
     let local = local.and_then(|v| v.0.as_socket());
     s.with(|fd| match g.0.as_socket() {
         Some(SocketAddr::V4(a)) => {

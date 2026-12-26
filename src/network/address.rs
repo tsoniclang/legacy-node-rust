@@ -64,8 +64,11 @@ pub fn unixAddress(path: &str) -> io::Result<NativeAddress> {
     }
     SockAddr::unix(path).map(Into::into)
 }
+fn nul() -> io::Error {
+    io::Error::other("ERR_INVALID_ARG_VALUE: NUL in network name")
+}
 pub fn scopeIndex(zone: &str) -> io::Result<u32> {
-    let s = CString::new(zone)?;
+    let s = CString::new(zone).map_err(|_| nul())?;
     // SAFETY: terminated interface name remains alive through this call.
     let i = unsafe { libc::if_nametoindex(s.as_ptr()) };
     if i == 0 {
@@ -74,12 +77,18 @@ pub fn scopeIndex(zone: &str) -> io::Result<u32> {
         Ok(i)
     }
 }
-pub fn numericAddress(host: &str, port: u16, scope: u32) -> Option<NativeAddress> {
-    let a = match host.parse().ok()? {
+pub fn numericAddress(host: &str, port: u16, scope: u32) -> io::Result<Option<NativeAddress>> {
+    if host.contains('\0') {
+        return Err(nul());
+    }
+    let Ok(ip) = host.parse() else {
+        return Ok(None);
+    };
+    let a = match ip {
         IpAddr::V4(v) => SocketAddr::from((v, port)),
         IpAddr::V6(v) => SocketAddr::V6(SocketAddrV6::new(v, port, 0, scope)),
     };
-    Some(SockAddr::from(a).into())
+    Ok(Some(SockAddr::from(a).into()))
 }
 fn failure(code: i32) -> io::Error {
     if code == libc::EAI_SYSTEM {
@@ -135,7 +144,7 @@ fn resolve(
     datagram: bool,
     flags: i32,
 ) -> io::Result<Vec<NativeAddress>> {
-    let host = CString::new(host)?;
+    let host = CString::new(host).map_err(|_| nul())?;
     let service = CString::new(port.to_string())?;
     #[cfg(target_os = "macos")]
     let flags = (flags & 7) | ((flags & 8) << 8) | ((flags & 16) << 4) | ((flags & 32) << 5);
