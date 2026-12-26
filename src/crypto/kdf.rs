@@ -33,6 +33,11 @@ pub fn pbkdf2SyncNative(p: &[u8], s: &[u8], n: u32, len: u32, name: &str) -> R<V
         return Err(err("ERR_OUT_OF_RANGE: Invalid iteration count"));
     }
     let hash = md(name)?;
+    if hash.type_() == openssl::hash::MessageDigest::shake_128().type_()
+        || hash.type_() == openssl::hash::MessageDigest::shake_256().type_()
+    {
+        return Err(err("ERR_OSSL_XOF_DIGESTS_NOT_ALLOWED: XOF digests not allowed"));
+    }
     let mut out = vec![0; size(len)?];
     pkcs5::pbkdf2_hmac(p, s, n as usize, hash, &mut out)?;
     Ok(out)

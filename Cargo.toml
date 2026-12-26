@@ -31,7 +31,7 @@ rustix = {version = "1", features = ["net","event"], optional = true}
 default = []
 sockets = ["dep:socket2"]
 tls = ["sockets", "dep:openssl", "dep:openssl-sys", "dep:foreign-types"]
-crypto = ["dep:openssl", "dep:openssl-sys", "dep:zeroize"]
+crypto = ["dep:openssl", "dep:openssl-sys", "dep:foreign-types", "dep:zeroize"]
 dns = ["sockets", "dep:c-ares"]
 dgram = ["sockets"]
 net = ["tls"]

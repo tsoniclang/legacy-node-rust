@@ -38,8 +38,12 @@ impl Transform {
         self.ctx.as_mut().ok_or_else(state)
     }
     fn update(&mut self, b: &[u8]) -> R<Vec<u8>> {
+        let ctx = self
+            .ctx
+            .as_mut()
+            .ok_or_else(|| err("Trying to add data in unsupported state"))?;
         let mut out = vec![0; b.len() + self.size];
-        let n = self.live()?.update(b, &mut out)?;
+        let n = ctx.update(b, &mut out)?;
         out.truncate(n);
         Ok(out)
     }

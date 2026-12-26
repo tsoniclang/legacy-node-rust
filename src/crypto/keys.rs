@@ -9,7 +9,8 @@ use openssl::{
 };
 use zeroize::Zeroizing;
 fn private(data: &[u8]) -> R<PKey<Private>> {
-    Ok(PKey::private_key_from_pem_callback(data, |_| Ok(0))?)
+    PKey::private_key_from_pem_callback(data, |_| Ok(0))
+        .map_err(|_| err("ERR_OSSL_UNSUPPORTED: Unsupported private key"))
 }
 fn public(k: &Key) -> R<PKey<Public>> {
     match k {
@@ -114,20 +115,24 @@ pub fn verifyDataKeyNative(
     };
     Ok(ctx.verify_oneshot(sig, data)?)
 }
-pub struct Pair(PKey<Private>);
+pub struct Pair {
+    public: String,
+    private: Zeroizing<String>,
+}
 impl Pair {
-    pub fn publicPem(&self) -> R<String> {
-        String::from_utf8(self.0.public_key_to_pem()?).map_err(std::io::Error::other)
+    pub fn publicPem(&self) -> String {
+        self.public.clone()
     }
-    pub fn privatePem(&self) -> R<String> {
-        String::from_utf8(self.0.private_key_to_pem_pkcs8()?).map_err(std::io::Error::other)
+    pub fn privatePem(&self) -> String {
+        self.private.to_string()
     }
 }
 unsafe extern "C" {
+    fn EC_curve_nist2nid(s: *const std::ffi::c_char) -> i32;
     fn OBJ_txt2nid(s: *const std::ffi::c_char) -> i32;
 }
 pub fn pair(kind: &str, n: Option<u32>, curve: Option<String>) -> R<Pair> {
-    Ok(Pair(match kind {
+    let key = match kind {
         "rsa" => {
             let bits = n.ok_or_else(|| err("ERR_INVALID_ARG_TYPE: Expected a modulus length"))?;
             if bits < 512 {
@@ -143,7 +148,12 @@ pub fn pair(kind: &str, n: Option<u32>, curve: Option<String>) -> R<Pair> {
                 curve.ok_or_else(|| err("ERR_INVALID_ARG_TYPE: Expected a named curve"))?,
             )?;
             // OpenSSL reads the terminated curve label only during lookup.
-            let id = unsafe { OBJ_txt2nid(name.as_ptr()) };
+            let id = unsafe {
+                match EC_curve_nist2nid(name.as_ptr()) {
+                    0 => OBJ_txt2nid(name.as_ptr()),
+                    id => id,
+                }
+            };
             let g = EcGroup::from_curve_name(Nid::from_raw(id))?;
             PKey::from_ec_key(EcKey::generate(&g)?)?
         }
@@ -152,7 +162,14 @@ pub fn pair(kind: &str, n: Option<u32>, curve: Option<String>) -> R<Pair> {
         "x25519" => PKey::generate_x25519()?,
         "x448" => PKey::generate_x448()?,
         _ => return Err(err("ERR_INVALID_ARG_VALUE: Unsupported key type")),
-    }))
+    };
+    let public = String::from_utf8(key.public_key_to_pem()?).map_err(std::io::Error::other)?;
+    let private =
+        String::from_utf8(key.private_key_to_pem_pkcs8()?).map_err(std::io::Error::other)?;
+    Ok(Pair {
+        public,
+        private: Zeroizing::new(private),
+    })
 }
 pub fn pairTask(
     kind: &str,
@@ -180,13 +197,35 @@ pub fn signTextWithKey(h: &SignHandle, pem: &[u8], e: &str) -> R<String> {
     output(&signBytesWithKey(h, pem)?, e)
 }
 pub fn verifyBytesWithKey(h: &VerifyHandle, pem: &[u8], sig: &[u8]) -> R<bool> {
-    let p = PKey::public_key_from_pem(pem)?;
+    let p = PKey::public_key_from_pem(pem)
+        .map_err(|_| err("ERR_OSSL_UNSUPPORTED: Unsupported public key"))?;
     let mut s = h.0.borrow_mut();
     let digest = s.1.take().ok_or_else(ended)?.finish()?;
     let mut ctx = openssl::pkey_ctx::PkeyCtx::new(&p)?;
     ctx.verify_init()?;
     ctx.set_signature_md(openssl::md::Md::from_nid(s.0.type_()).ok_or_else(ended)?)?;
-    Ok(ctx.verify(&digest, sig)?)
+    // PkeyCtx::verify merges a mismatch with provider errors when OpenSSL
+    // records a diagnostic. Preserve the documented three-way result.
+    use foreign_types::ForeignType;
+    // SAFETY: ctx is initialized for verification. Both byte slices remain
+    // live and immutable for this call, with their exact lengths.
+    let verified = unsafe {
+        openssl_sys::EVP_PKEY_verify(
+            ctx.as_ptr(),
+            sig.as_ptr(),
+            sig.len(),
+            digest.as_ptr(),
+            digest.len(),
+        )
+    };
+    match verified {
+        1 => Ok(true),
+        0 => {
+            openssl::error::ErrorStack::get();
+            Ok(false)
+        }
+        _ => Err(openssl::error::ErrorStack::get().into()),
+    }
 }
 pub fn verifyTextWithKey(h: &VerifyHandle, pem: &[u8], sig: &str, e: &str) -> R<bool> {
     verifyBytesWithKey(h, pem, &input(sig, e))
@@ -202,8 +241,14 @@ pub fn signUpdateDataNative(h: &SignHandle, b: &[u8]) -> R<()> {
     h.0.borrow_mut().1.as_mut().ok_or_else(ended)?.update(b)?;
     Ok(())
 }
+fn signing_input(s: &str, encoding: &str) -> R<Vec<u8>> {
+    if encoding.eq_ignore_ascii_case("hex") && s.encode_utf16().count() % 2 != 0 {
+        return Err(err("ERR_INVALID_ARG_VALUE: Odd length hexadecimal input"));
+    }
+    Ok(input(s, encoding))
+}
 pub fn signUpdateTextNative(h: &SignHandle, s: &str, e: &str) -> R<()> {
-    signUpdateDataNative(h, &input(s, e))
+    signUpdateDataNative(h, &signing_input(s, e)?)
 }
 
 pub fn createVerifyNative(name: &str) -> R<VerifyHandle> {
@@ -217,5 +262,5 @@ pub fn verifyUpdateDataNative(h: &VerifyHandle, b: &[u8]) -> R<()> {
     Ok(())
 }
 pub fn verifyUpdateTextNative(h: &VerifyHandle, s: &str, e: &str) -> R<()> {
-    verifyUpdateDataNative(h, &input(s, e))
+    verifyUpdateDataNative(h, &signing_input(s, e)?)
 }
