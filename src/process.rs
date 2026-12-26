@@ -233,14 +233,21 @@ pub fn currentTitle() -> String {
     TITLE.with_borrow(Clone::clone)
 }
 pub fn updateTitle(text: &str) -> io::Result<()> {
-    let name = CString::new(text).map_err(io::Error::other)?;
-    // SAFETY: pthread_self is valid and name is terminated. prctl copies at most 16 bytes.
+    #[cfg(target_os = "macos")]
+    let short = &text[..text.floor_char_boundary(63)];
+    #[cfg(target_os = "linux")]
+    let short = text;
+    let name = CString::new(short).map_err(io::Error::other)?;
+    // SAFETY: name is terminated. prctl copies at most 16 bytes.
     #[cfg(target_os = "linux")]
     ok(unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0) })?;
     #[cfg(target_os = "macos")]
     {
         // SAFETY: pthread_setname_np copies the live C string.
         let rc = unsafe { libc::pthread_setname_np(name.as_ptr()) };
+        if rc < 0 {
+            return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
+        }
         if rc != 0 {
             return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
                 rc,
@@ -262,16 +269,8 @@ pub(crate) fn clock(id: libc::clockid_t) -> Duration {
 pub fn monotonicTime() -> i64 {
     clock(libc::CLOCK_MONOTONIC).as_nanos() as i64
 }
-fn usage(thread: bool) -> io::Result<libc::rusage> {
+fn usage(who: libc::c_int) -> io::Result<libc::rusage> {
     let mut data = std::mem::MaybeUninit::uninit();
-    #[cfg(target_os = "linux")]
-    let who = if thread {
-        libc::RUSAGE_THREAD
-    } else {
-        libc::RUSAGE_SELF
-    };
-    #[cfg(target_os = "macos")]
-    let who = libc::RUSAGE_SELF;
     // SAFETY: getrusage fills data on success.
     unsafe {
         ok(libc::getrusage(who, data.as_mut_ptr()))?;
@@ -286,11 +285,14 @@ pub fn cpuNumbers(thread: bool) -> io::Result<[i64; 2]> {
     if thread {
         return crate::system_macos::thread_cpu();
     }
-    let u = usage(thread)?;
+    let who = libc::RUSAGE_SELF;
+    #[cfg(target_os = "linux")]
+    let who = if thread { libc::RUSAGE_THREAD } else { who };
+    let u = usage(who)?;
     Ok([micros(u.ru_utime), micros(u.ru_stime)])
 }
 pub fn resourceNumbers() -> io::Result<[i64; 16]> {
-    let u = usage(false)?;
+    let u = usage(libc::RUSAGE_SELF)?;
     Ok([
         micros(u.ru_utime),
         micros(u.ru_stime),

@@ -4,6 +4,9 @@ use std::{
     mem::MaybeUninit,
 };
 unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_host_self() -> u32;
+    fn mach_thread_self() -> u32;
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
     fn malloc_zone_statistics(zone: *mut c_void, stats: *mut usize);
 }
@@ -64,14 +67,14 @@ pub fn thread_cpu() -> io::Result<[i64; 2]> {
     let mut count = (size_of::<libc::thread_basic_info>() / 4) as u32;
     // SAFETY: the flavor selects thread_basic_info. Release the acquired send right on both paths.
     unsafe {
-        let thread = libc::mach_thread_self();
+        let thread = mach_thread_self();
         let rc = libc::thread_info(
             thread,
             libc::THREAD_BASIC_INFO as _,
             b.as_mut_ptr().cast(),
             &mut count,
         );
-        mach_port_deallocate(libc::mach_task_self(), thread);
+        mach_port_deallocate(mach_task_self_, thread);
         if rc != 0 {
             return Err(io::Error::other("thread_info failed"));
         }
@@ -116,9 +119,9 @@ pub fn freeMemory() -> io::Result<i64> {
     let mut n = (size_of::<libc::vm_statistics>() / 4) as u32;
     // SAFETY: HOST_VM_INFO initializes vm_statistics. Release the host port before returning.
     unsafe {
-        let host = libc::mach_host_self();
+        let host = mach_host_self();
         let rc = libc::host_statistics(host, libc::HOST_VM_INFO, info.as_mut_ptr().cast(), &mut n);
-        mach_port_deallocate(libc::mach_task_self(), host);
+        mach_port_deallocate(mach_task_self_, host);
         if rc != 0 {
             return Err(io::Error::other("host_statistics failed"));
         }
@@ -141,7 +144,7 @@ pub fn cpuSnapshot(
     let (mut cpus, mut len, mut ptr) = (0, 0, std::ptr::null_mut());
     // SAFETY: on success the kernel owns len integer ticks in the returned region until vm_deallocate.
     unsafe {
-        let host = libc::mach_host_self();
+        let host = mach_host_self();
         let rc = libc::host_processor_info(
             host,
             libc::PROCESSOR_CPU_LOAD_INFO,
@@ -149,7 +152,7 @@ pub fn cpuSnapshot(
             &mut ptr,
             &mut len,
         );
-        mach_port_deallocate(libc::mach_task_self(), host);
+        mach_port_deallocate(mach_task_self_, host);
         if rc != 0 || ptr.is_null() {
             return Err(io::Error::other("host_processor_info failed"));
         }
@@ -159,7 +162,7 @@ pub fn cpuSnapshot(
             speeds.push(mhz);
             times.extend([v[0], v[3], v[1], v[2], 0].map(|x| x as u32 as f64 * scale))
         }
-        libc::vm_deallocate(libc::mach_task_self(), ptr as _, len as usize * 4);
+        libc::vm_deallocate(mach_task_self_, ptr as _, len as usize * 4);
     }
     Ok(())
 }

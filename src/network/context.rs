@@ -1,4 +1,4 @@
-use foreign_types::ForeignTypeRef;
+use foreign_types::ForeignType;
 use openssl::{pkcs12::Pkcs12, pkey::PKey, ssl::*, x509::X509};
 use std::{cell::RefCell, io, rc::Rc};
 
@@ -190,9 +190,33 @@ pub fn contextKey(c: &NativeContext, text: &str, pass: &str) -> io::Result<()> {
         Ok(())
     })
 }
+// Use the stream decoder so truncated input has the same ASN.1 diagnostic
+// as a bundle read from a file. The slice decoder assumes a complete object.
+fn read_bundle(data: &[u8]) -> io::Result<Pkcs12> {
+    use openssl_sys::{BIO, BIO_free_all, BIO_new_mem_buf, PKCS12};
+    unsafe extern "C" {
+        fn d2i_PKCS12_bio(input: *mut BIO, out: *mut *mut PKCS12) -> *mut PKCS12;
+    }
+    let len = i32::try_from(data.len()).map_err(io::Error::other)?;
+    // SAFETY: the read-only BIO borrows data only for this call. Free it
+    // before returning and give the decoded object's sole ownership to Pkcs12.
+    unsafe {
+        let input = BIO_new_mem_buf(data.as_ptr().cast(), len);
+        if input.is_null() {
+            return Err(context_error(openssl::error::ErrorStack::get()));
+        }
+        let value = d2i_PKCS12_bio(input, std::ptr::null_mut());
+        BIO_free_all(input);
+        if value.is_null() {
+            return Err(context_error(openssl::error::ErrorStack::get()));
+        }
+        Ok(Pkcs12::from_ptr(value))
+    }
+}
+
 pub fn contextPfx(c: &NativeContext, data: &[u8], pass: &str) -> io::Result<()> {
     check_passphrase(pass)?;
-    let p = Pkcs12::from_der(data)?.parse2(pass)?;
+    let p = read_bundle(data)?.parse2(pass)?;
     c.edit(|b| {
         if let Some(cert) = p.cert {
             b.set_certificate(&cert).map_err(context_error)?;

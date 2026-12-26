@@ -18,10 +18,10 @@ impl PartialEq for NativeTimer {
     }
 }
 impl NativeTimer {
-    pub fn activity(timer: wait::Timer) -> Self {
+    pub(crate) fn new(delay: Duration) -> Self {
         Self(Rc::new(State {
-            timer: RefCell::new(Some(timer)),
-            delay: Duration::ZERO,
+            timer: RefCell::default(),
+            delay,
             cancelled: Cell::new(false),
             referenced: Cell::new(true),
         }))
@@ -32,25 +32,23 @@ impl NativeTimer {
         repeat: bool,
     ) -> Self {
         let delay = Duration::from_millis(ms.into());
-        let state = Rc::new(State {
-            timer: RefCell::default(),
-            delay,
-            cancelled: Cell::new(false),
-            referenced: Cell::new(true),
-        });
-        let active = state.clone();
+        let handle = Self::new(delay);
+        let active = handle.clone();
         let timer = wait::program_timer(delay, move || {
             if !repeat {
-                active.timer.take();
+                active.0.timer.take();
             }
             if let Err(e) = callback() {
-                active.timer.take();
+                active.0.timer.take();
                 return Err(e);
             }
-            Ok((repeat && !active.cancelled.get()).then_some(delay))
+            Ok((repeat && !active.cancelled()).then_some(delay))
         });
-        state.timer.replace(Some(timer));
-        Self(state)
+        handle.attach(timer)
+    }
+    pub(crate) fn attach(self, timer: wait::Timer) -> Self {
+        self.0.timer.replace(Some(timer));
+        self
     }
     pub(crate) fn cancel(&self) {
         self.0.cancelled.set(true);
