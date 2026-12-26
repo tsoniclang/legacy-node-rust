@@ -45,48 +45,56 @@ impl Drop for Deflate {
         }
     }
 }
+fn window_bits(o: &Options, name: &str, read: bool) -> Result<i32> {
+    let bits = if read && name != "inflateRaw" && o.window.unwrap_or(0) == 0 {
+        0
+    } else {
+        checked(o.window, if name == "gzip" { 9 } else { 8 }, 15, 15)?
+    };
+    Ok(match name {
+        "deflateRaw" => -bits.max(9),
+        "inflateRaw" => -bits,
+        "gunzip" | "gzip" => bits + 16,
+        "unzip" => bits + 32,
+        "deflate" | "inflate" => bits,
+        _ => {
+            return Err(Error::other(
+                "ERR_INVALID_ARG_VALUE: The compression method is not supported",
+            ));
+        }
+    })
+}
+
+fn empty_stream() -> Box<z_stream> {
+    Box::new(z_stream {
+        next_in: null_mut(),
+        avail_in: 0,
+        total_in: 0,
+        next_out: null_mut(),
+        avail_out: 0,
+        total_out: 0,
+        msg: null_mut(),
+        state: null_mut(),
+        zalloc: allocate,
+        zfree: release,
+        opaque: null_mut(),
+        data_type: 0,
+        adler: 0,
+        reserved: 0,
+    })
+}
+
 impl Deflate {
     pub(super) fn open(o: &Options, dict: Option<Vec<u8>>) -> Result<Self> {
         let name = o.method.as_str();
         let read = matches!(name, "inflate" | "inflateRaw" | "gunzip" | "unzip");
-        let bits = if read && name != "inflateRaw" && o.window.unwrap_or(0) == 0 {
-            0
-        } else {
-            checked(o.window, if name == "gzip" { 9 } else { 8 }, 15, 15)?
-        };
-        let bits = match name {
-            "deflateRaw" => -bits.max(9),
-            "inflateRaw" => -bits,
-            "gunzip" | "gzip" => bits + 16,
-            "unzip" => bits + 32,
-            "deflate" | "inflate" => bits,
-            _ => {
-                return Err(Error::other(
-                    "ERR_INVALID_ARG_VALUE: The compression method is not supported",
-                ));
-            }
-        };
+        let bits = window_bits(o, name, read)?;
         let level = checked(o.level, -1, 9, -1)?;
         let strategy = checked(o.strategy, 0, 4, 0)?;
         let memory = checked(o.memory, 1, 9, 8)?;
         let finish = checked(o.finish, 0, 5, 4)?;
         let flush = checked(o.flush, 0, 5, 0)?;
-        let mut stream = Box::new(z_stream {
-            next_in: null_mut(),
-            avail_in: 0,
-            total_in: 0,
-            next_out: null_mut(),
-            avail_out: 0,
-            total_out: 0,
-            msg: null_mut(),
-            state: null_mut(),
-            zalloc: allocate,
-            zfree: release,
-            opaque: null_mut(),
-            data_type: 0,
-            adler: 0,
-            reserved: 0,
-        });
+        let mut stream = empty_stream();
         let size = size_of::<z_stream>() as i32;
         // The version and layout belong to the linked libz. The stream remains boxed.
         let status = unsafe {
@@ -143,22 +151,29 @@ impl Deflate {
             Err(Error::other("Z_NEED_DICT: Bad dictionary"))
         }
     }
-    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [std::mem::MaybeUninit<u8>]) -> Result<usize> {
-        let input = &data[c.offset..];
+    fn next_member(&mut self, input: &[u8]) -> Result<bool> {
         if self.detect && !input.is_empty() {
             self.members = input[0] == 31;
             self.detect = false
         }
         if self.ended {
             if !self.members || input.first().copied().unwrap_or(0) == 0 {
-                c.done = true;
-                return Ok(0);
+                return Ok(false);
             }
             // Only gzip decoders reach a new member after Z_STREAM_END.
             if unsafe { inflateReset(&mut *self.stream) } != Z_OK {
                 return Err(Error::other("Z_STREAM_ERROR: reset failed"));
             }
             self.ended = false
+        }
+        Ok(true)
+    }
+
+    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [std::mem::MaybeUninit<u8>]) -> Result<usize> {
+        let input = &data[c.offset..];
+        if !self.next_member(input)? {
+            c.done = true;
+            return Ok(0);
         }
         let mode = if c.finish { self.finish } else { self.flush };
         let n = input.len().min(u32::MAX as usize) as u32;
