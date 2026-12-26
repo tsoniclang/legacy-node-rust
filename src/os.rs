@@ -151,6 +151,12 @@ fn address(a: *const libc::sockaddr) -> Option<(String, i32, Option<u32>)> {
         }
     }
 }
+fn interface_addresses(row: &libc::ifaddrs) -> Option<(String, String, i32, Option<u32>)> {
+    let (addr, version, zone) = address(row.ifa_addr)?;
+    let (mask, ..) = address(row.ifa_netmask)?;
+    Some((addr, mask, version, zone))
+}
+
 pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<NetworkRow>> {
     let mut start = std::ptr::null_mut();
     let mut rows = vec![];
@@ -179,10 +185,7 @@ pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<
                         .join(":"),
                 );
             }
-            let Some((addr, version, zone)) = address(row.ifa_addr) else {
-                continue;
-            };
-            let Some((mask, ..)) = address(row.ifa_netmask) else {
+            let Some((addr, mask, version, zone)) = interface_addresses(row) else {
                 continue;
             };
             let index = names

@@ -118,7 +118,12 @@ impl Folder {
             recursive,
             started: false,
         };
-        let path = f.root.as_os_str().as_encoded_bytes();
+        f.start()?;
+        Ok(f)
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        let path = self.root.as_os_str().as_encoded_bytes();
         // SAFETY: CF copies path and retains its string in the array. FSEvents copies the five context fields and borrows the stable boxed inbox.
         unsafe {
             let s = CFStringCreateWithBytes(
@@ -136,8 +141,8 @@ impl Folder {
             if paths.is_null() {
                 return Err(io::Error::other("ENOMEM: Cannot allocate watch paths"));
             }
-            let mut context = [0, std::ptr::from_ref(&*f.inbox) as usize, 0, 0, 0];
-            f.stream = FSEventStreamCreate(
+            let mut context = [0, std::ptr::from_ref(&*self.inbox) as usize, 0, 0, 0];
+            self.stream = FSEventStreamCreate(
                 null_mut(),
                 receive,
                 context.as_mut_ptr(),
@@ -147,20 +152,20 @@ impl Folder {
                 0x16,
             );
             CFRelease(paths);
-            if f.stream.is_null() {
+            if self.stream.is_null() {
                 return Err(io::Error::other("EIO: Cannot create FSEvents stream"));
             }
-            f.queue = dispatch_queue_create(c"node-rust.watch".as_ptr(), null_mut());
-            if f.queue.is_null() {
+            self.queue = dispatch_queue_create(c"node-rust.watch".as_ptr(), null_mut());
+            if self.queue.is_null() {
                 return Err(io::Error::other("ENOMEM: Cannot create watch queue"));
             }
-            FSEventStreamSetDispatchQueue(f.stream, f.queue);
-            if FSEventStreamStart(f.stream) == 0 {
+            FSEventStreamSetDispatchQueue(self.stream, self.queue);
+            if FSEventStreamStart(self.stream) == 0 {
                 return Err(io::Error::other("EIO: Cannot start FSEvents stream"));
             }
-            f.started = true;
+            self.started = true;
         }
-        Ok(f)
+        Ok(())
     }
     fn next(&self) -> io::Result<Option<(String, u32)>> {
         let mut events = self.inbox.events.lock().unwrap_or_else(|e| e.into_inner());

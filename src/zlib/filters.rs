@@ -24,8 +24,15 @@ pub(super) enum Frame {
 }
 
 impl Frame {
-    fn start(&mut self, z: &mut DCtx<'_>, input: &mut InBuffer<'_>, out: &mut [u8]) -> Result<bool> {
-        use zstd_safe::zstd_sys::{ZSTD_MAGICNUMBER, ZSTD_MAGIC_SKIPPABLE_MASK, ZSTD_MAGIC_SKIPPABLE_START};
+    fn start(
+        &mut self,
+        z: &mut DCtx<'_>,
+        input: &mut InBuffer<'_>,
+        out: &mut [u8],
+    ) -> Result<bool> {
+        use zstd_safe::zstd_sys::{
+            ZSTD_MAGIC_SKIPPABLE_MASK, ZSTD_MAGIC_SKIPPABLE_START, ZSTD_MAGICNUMBER,
+        };
         let (prefix, len) = match self {
             Frame::Reading => return Ok(true),
             Frame::Tail => return Ok(false),
@@ -39,14 +46,17 @@ impl Frame {
             return Ok(false);
         }
         let magic = u32::from_le_bytes(*prefix);
-        if magic != ZSTD_MAGICNUMBER && magic & ZSTD_MAGIC_SKIPPABLE_MASK != ZSTD_MAGIC_SKIPPABLE_START {
+        if magic != ZSTD_MAGICNUMBER
+            && magic & ZSTD_MAGIC_SKIPPABLE_MASK != ZSTD_MAGIC_SKIPPABLE_START
+        {
             *self = Frame::Tail;
             return Ok(false);
         }
         // No complete frame fits in four bytes. Feed the saved magic first,
         // leaving the rest of this chunk in the caller's buffer.
         let mut header = InBuffer::around(prefix);
-        z.decompress_stream(&mut OutBuffer::around(out), &mut header).map_err(zerror)?;
+        z.decompress_stream(&mut OutBuffer::around(out), &mut header)
+            .map_err(zerror)?;
         if header.pos != 4 {
             return Err(Error::other("Zstd frame header was not consumed"));
         }
@@ -102,7 +112,11 @@ impl Engine {
         })
     }
     pub(super) fn process(
-        &mut self, data: &[u8], c: &mut Cursor, block: &mut Vec<u8>, chunk: usize,
+        &mut self,
+        data: &[u8],
+        c: &mut Cursor,
+        block: &mut Vec<u8>,
+        chunk: usize,
     ) -> Result<usize> {
         if let Self::Z(z) = self {
             let written = z.process(data, c, &mut block.spare_capacity_mut()[..chunk])?;
@@ -113,7 +127,10 @@ impl Engine {
         }
         // The Rust codecs require initialized slices.
         block.resize(chunk, 0);
-        let out = block.as_mut_slice();
+        self.initialized(data, c, block.as_mut_slice())
+    }
+
+    fn initialized(&mut self, data: &[u8], c: &mut Cursor, out: &mut [u8]) -> Result<usize> {
         let mut n = data.len() - c.offset;
         let mut space = out.len();
         let mut written = 0;
@@ -143,34 +160,43 @@ impl Engine {
                     n == 0 && !b.has_more_output()
                 }
             }
-            Self::Unbr(b, total, end) => {
-                if *end {
-                    c.done = true;
-                    return Ok(0);
-                }
-                match BrotliDecompressStream(
-                    &mut n,
-                    &mut c.offset,
-                    data,
-                    &mut space,
-                    &mut written,
-                    out,
-                    total,
-                    b,
-                ) {
-                    BrotliResult::ResultSuccess => {
-                        *end = true;
-                        c.done = true
-                    }
-                    BrotliResult::NeedsMoreInput if !c.finish => c.done = true,
-                    BrotliResult::NeedsMoreOutput => (),
-                    _ => return Err(Error::other("Brotli decompression failed")),
-                }
-            }
+            Self::Unbr(..) => return self.decompress_brotli(data, c, out),
             _ => return self.zstd(data, c, out),
         }
         Ok(written)
     }
+    fn decompress_brotli(&mut self, data: &[u8], c: &mut Cursor, out: &mut [u8]) -> Result<usize> {
+        let Self::Unbr(b, total, end) = self else {
+            unreachable!()
+        };
+        let mut n = data.len() - c.offset;
+        let mut space = out.len();
+        let mut written = 0;
+        if *end {
+            c.done = true;
+            return Ok(0);
+        }
+        match BrotliDecompressStream(
+            &mut n,
+            &mut c.offset,
+            data,
+            &mut space,
+            &mut written,
+            out,
+            total,
+            b,
+        ) {
+            BrotliResult::ResultSuccess => {
+                *end = true;
+                c.done = true
+            }
+            BrotliResult::NeedsMoreInput if !c.finish => c.done = true,
+            BrotliResult::NeedsMoreOutput => (),
+            _ => return Err(Error::other("Brotli decompression failed")),
+        }
+        Ok(written)
+    }
+
     fn zstd(&mut self, data: &[u8], c: &mut Cursor, out: &mut [u8]) -> Result<usize> {
         let mut input = InBuffer {
             src: data,
@@ -198,7 +224,10 @@ impl Engine {
                 c.done = input.pos == data.len() && (!c.finish || left == 0)
             }
             Self::Unzstd(z, frame) => {
-                let boundary = z.decompress_stream(&mut output, &mut input).map_err(zerror)? == 0;
+                let boundary = z
+                    .decompress_stream(&mut output, &mut input)
+                    .map_err(zerror)?
+                    == 0;
                 if boundary {
                     *frame = Frame::Next([0; 4], 0);
                 }
