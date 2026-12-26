@@ -97,3 +97,11 @@ history. unicode-width (MIT or Apache-2.0) supplies column widths.
 encoding_rs (MIT or Apache-2.0) provides streaming WHATWG legacy decoders.
 Performance hooks share the globals clock and use the loop timer for
 delay samples. Loop idle time belongs to the runtime.
+
+### Child processes
+
+std::process::Command receives the program environment snapshot. Child
+exit uses a pidfd on Linux or an EVFILT_PROC queue on macOS. The parent
+owns each nonblocking pipe until it transfers the pipe to a stream.
+Synchronous collection polls all pipes and process exit together. Stream
+notifications for standard descriptors exclude pipes.

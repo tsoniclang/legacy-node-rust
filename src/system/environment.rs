@@ -43,3 +43,9 @@ pub(crate) fn change(name: &str, value: Option<&str>) {
         }
     }
 }
+pub(crate) fn snapshot() -> Environment {
+    VARIABLES
+        .get()
+        .map(|v| v.read().unwrap_or_else(|e| e.into_inner()).clone())
+        .unwrap_or_else(|| env::vars_os().collect())
+}

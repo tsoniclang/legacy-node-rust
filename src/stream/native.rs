@@ -12,6 +12,7 @@ struct State {
     request: Option<(String, String, u32)>,
     file: Option<Arc<File>>,
     fd: Option<i32>,
+    pipe: Option<File>,
     auto: bool,
     position: Option<i64>,
     end: Option<i64>,
@@ -71,11 +72,27 @@ pub fn adopt(stream: &NativeStream, owns: bool) -> Adoption {
         owns,
     }
 }
+pub(crate) fn pipe(file: Option<File>) -> NativeStream {
+    stream(State {
+        eof: file.is_none(),
+        pipe: file,
+        count: 65536,
+        auto: true,
+        ..State::default()
+    })
+}
+pub(crate) fn end_unread(source: &NativeStream) {
+    closePort(&adopt(source, true))
+}
+fn descriptor(port: &Adoption) -> Option<i32> {
+    let s = port.state.borrow();
+    s.fd.or_else(|| s.pipe.as_ref().map(std::os::fd::AsRawFd::as_raw_fd))
+}
 pub fn standardDescriptor(port: &Adoption) -> Option<i32> {
     port.state.borrow().fd
 }
 pub fn regular(port: &Adoption) -> bool {
-    standardDescriptor(port).is_none()
+    descriptor(port).is_none()
 }
 pub fn opening(port: &Adoption) -> bool {
     port.state.borrow().request.is_some()
@@ -239,11 +256,15 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
     if s.paused || s.closed || s.eof {
         return Ok(None);
     }
-    if s.fd == Some(0) && ready(0, libc::POLLIN)? {
+    if let Some(fd) =
+        s.fd.filter(|&fd| fd == 0)
+            .or_else(|| s.pipe.as_ref().map(std::os::fd::AsRawFd::as_raw_fd))
+        && ready(fd, libc::POLLIN)?
+    {
         let mut bytes = vec![0; s.count as usize];
         let n = loop {
             // SAFETY: read writes at most the initialized length. No buffered read-ahead hides bytes from the readiness check.
-            let n = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
+            let n = unsafe { libc::read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
             if n < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == io::ErrorKind::Interrupted {
@@ -269,7 +290,7 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
 pub fn waitRead(port: &Adoption) -> impl Future<Output = io::Result<()>> + use<> {
     let p = port.clone();
     async move {
-        if let Some(fd) = standardDescriptor(&p) {
+        if let Some(fd) = descriptor(&p) {
             while !ended(&p) && (p.state.borrow().paused || !ready(fd, libc::POLLIN)?) {
                 if p.state.borrow().paused {
                     until(&p, |s| !s.paused).await?
@@ -321,13 +342,15 @@ pub fn wroteFile(port: &Adoption, count: u32) {
     s.position = s.position.map(|p| p.saturating_add(count.into()))
 }
 pub fn writeSome(port: &Adoption, data: &[u8], offset: u32) -> io::Result<u32> {
-    let fd = standardDescriptor(port).ok_or_else(closed)?;
+    let fd = descriptor(port).ok_or_else(closed)?;
     if !ready(fd, libc::POLLOUT)? {
         return Ok(0);
     }
     let bytes = data.get(offset as usize..).ok_or_else(closed)?;
     let part = &bytes[..bytes.len().min(4096)];
-    let r = if fd == 1 {
+    let r = if let Some(file) = port.state.borrow().pipe.as_ref() {
+        (&*file).write(part)
+    } else if fd == 1 {
         io::stdout().write(part)
     } else {
         io::stderr().write(part)
@@ -341,7 +364,7 @@ pub fn writeSome(port: &Adoption, data: &[u8], offset: u32) -> io::Result<u32> {
 pub fn waitWrite(port: &Adoption) -> impl Future<Output = io::Result<()>> + use<> {
     let p = port.clone();
     async move {
-        let fd = standardDescriptor(&p).ok_or_else(closed)?;
+        let fd = descriptor(&p).ok_or_else(closed)?;
         while !ended(&p) && !ready(fd, libc::POLLOUT)? {
             tsonic_runtime::wait::writable(fd)
                 .map_err(io::Error::other)?
@@ -366,9 +389,12 @@ pub fn endWriting(port: &Adoption) -> io::Result<()> {
 pub fn closePort(port: &Adoption) {
     let mut s = port.state.borrow_mut();
     s.closed = true;
-    if let Some(fd) = s.fd {
+    if let Some(fd) =
+        s.fd.or_else(|| s.pipe.as_ref().map(std::os::fd::AsRawFd::as_raw_fd))
+    {
         let _ = tsonic_runtime::wait::interrupt(fd);
     }
+    s.pipe = None;
     s.file = None;
     s.ready = None;
     s.request = None;
