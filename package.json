@@ -6,6 +6,7 @@
   "publishConfig": { "access": "public" },
   "files": [
     "src",
+    "docs/differences.md",
     "tsonic.json",
     "Cargo.toml",
     "build.rs",

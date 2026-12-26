@@ -12,7 +12,7 @@ const files = readdirSync(new URL("src/network/", root))
 const shared = execFileSync("git", ["-C", globals, "ls-tree", "-r", "--name-only", pin.commit, "src/network"],
     { encoding: "utf8" }).split("\n").filter(name => name.endsWith(".rs"));
 assert.deepEqual(files.sort(), shared.sort());
-for (const name of files) {
-    assert(pin.files.includes(name), name);
+for (const name of files) assert(pin.files.includes(name), name);
+for (const name of pin.files) {
     assert(readFileSync(new URL(name, root)).equals(source(name)), name);
 }
