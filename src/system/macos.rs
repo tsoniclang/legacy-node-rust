@@ -115,6 +115,12 @@ pub fn totalMemory() -> io::Result<i64> {
     Ok(i64::from_ne_bytes(n))
 }
 pub fn freeMemory() -> io::Result<i64> {
+    page_bytes(false)
+}
+pub fn availableBytes() -> io::Result<i64> {
+    page_bytes(true)
+}
+fn page_bytes(reclaimable: bool) -> io::Result<i64> {
     let mut info = MaybeUninit::<libc::vm_statistics>::uninit();
     let mut n = (size_of::<libc::vm_statistics>() / 4) as u32;
     // SAFETY: HOST_VM_INFO initializes vm_statistics. Release the host port before returning.
@@ -125,7 +131,12 @@ pub fn freeMemory() -> io::Result<i64> {
         if rc != 0 {
             return Err(io::Error::other("host_statistics failed"));
         }
-        Ok(info.assume_init().free_count as i64 * libc::sysconf(libc::_SC_PAGESIZE))
+        let vm = info.assume_init();
+        let mut pages = i64::from(vm.free_count);
+        if reclaimable {
+            pages += i64::from(vm.inactive_count) + i64::from(vm.purgeable_count);
+        }
+        Ok(pages * libc::sysconf(libc::_SC_PAGESIZE))
     }
 }
 pub fn cpuSnapshot(

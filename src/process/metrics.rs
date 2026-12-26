@@ -1,5 +1,8 @@
 use std::io;
 #[cfg(target_os = "linux")]
+#[path = "cgroup.rs"]
+mod cgroup;
+#[cfg(target_os = "linux")]
 pub fn processAge() -> io::Result<f64> {
     let s = std::fs::read_to_string("/proc/self/stat")?;
     let ticks: f64 = s
@@ -44,23 +47,7 @@ fn bound(available: bool) -> io::Result<i64> {
     }
     #[cfg(target_os = "linux")]
     {
-        let read = |name: &str| {
-            std::fs::read_to_string(format!("/sys/fs/cgroup/memory.{name}"))
-                .ok()?
-                .trim()
-                .parse::<i64>()
-                .ok()
-        };
-        if let Some(limit) = read("max") {
-            result = result.min(
-                limit
-                    - if available {
-                        read("current").unwrap_or(0)
-                    } else {
-                        0
-                    },
-            )
-        }
+        result = result.min(cgroup::limit(available)?);
     }
     Ok(result.max(0))
 }
@@ -68,8 +55,9 @@ pub fn memoryLimit() -> io::Result<i64> {
     let b = bound(false)?;
     Ok(if b == i64::MAX { 0 } else { b })
 }
+#[cfg(target_os = "linux")]
 pub fn availableBytes() -> io::Result<i64> {
     Ok(bound(true)?.min(crate::os::freeMemory()?))
 }
 #[cfg(target_os = "macos")]
-pub use crate::system_macos::{memoryNumbers, processAge};
+pub use crate::system_macos::{availableBytes, memoryNumbers, processAge};
