@@ -52,3 +52,7 @@
 #[cfg(feature = "crypto")] #[path = "crypto/keys.rs"] pub mod crypto_keys;
 #[cfg(feature = "crypto")] #[path = "crypto/kdf.rs"] pub mod crypto_kdf;
 #[cfg(feature = "zlib")] #[path = "zlib/native.rs"] pub mod zlib_native;
+#[path = "readline/platform.rs"] pub mod readline_platform;
+#[path = "util/decoder.rs"] pub mod util_decoder;
+#[path = "performance/clock.rs"] pub mod performance_clock;
+#[path = "perf_hooks/samples.rs"] pub mod perf_hooks_samples;

@@ -88,3 +88,12 @@ The zlib feature uses libz-sys (MIT or Apache-2.0), brotli (BSD-3-Clause)
 and zstd-safe (MIT or Apache-2.0). Each transform owns one streaming codec
 and returns a bounded block on each worker turn. Whole-buffer calls enforce
 maxOutputLength before appending each block. CRC32 uses the same zlib.
+
+### Terminal, utilities and performance
+
+The portable modules use the existing OS snapshot and stream descriptors.
+Readline keeps UTF-8 decoding state across chunks, a cursor and bounded
+history. unicode-width (MIT or Apache-2.0) supplies column widths.
+encoding_rs (MIT or Apache-2.0) provides streaming WHATWG legacy decoders.
+Performance hooks share the globals clock and use the loop timer for
+delay samples. Loop idle time belongs to the runtime.
