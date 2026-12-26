@@ -1,6 +1,6 @@
 {
     "node-mojo": {
-        "commit": "27767182394ef89b9896da205cb21bc8a1107f28",
+        "commit": "835a37d747db9d14b93d59b32a01c3ec80ce41ad",
         "files": [
             "src/assert.ts",
             "src/assert/strict.ts",

@@ -5,7 +5,7 @@ import { workerIdentity, takeWorkerChannel } from "../system/context";
 import {
     MessagePortHandle, BroadcastChannelHandle, PortPair, parentHandle, dataKind, dataText, dataBytes,
     pair, partner, keyOf, portIsClosed, beginReading, finishPort, receive, readReady, nextFrame,
-    byteMessage, readText, readBytes, readPort, postBytes, postText, postEmpty, writeReady, flush, resumeWriting,
+    byteMessage, readText, readBytes, readPort, resumeWriting, postBytes, postText, postEmpty, writeReady, flush,
     joinRoom, roomReader, roomCount, roomTarget, leaveRoom
 } from "./native";
 
