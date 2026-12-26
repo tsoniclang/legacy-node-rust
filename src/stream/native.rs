@@ -297,7 +297,8 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
         };
         if n == 0 {
             s.eof = true;
-            if s.auto && port.owns {
+            if s.auto && port.owns && s.pipe.is_some() {
+                let _ = tsonic_runtime::wait::interrupt(fd);
                 s.pipe = None;
             }
             return Ok(None);
@@ -434,4 +435,20 @@ pub fn closePort(port: &Adoption) {
     }
     drop(s);
     notify(port)
+}
+
+#[test]
+fn descriptor_order_pipe_eof() {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use tsonic_runtime::wait;
+    wait::finish(async {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let pending = wait::readable(reader.as_raw_fd())?;
+        let port = adopt(&pipe(Some(File::from(OwnedFd::from(reader)))), true);
+        drop(writer);
+        assert_eq!(takeBytes(&port).unwrap(), None);
+        drop(pending);
+        Ok(())
+    })
+    .unwrap();
 }

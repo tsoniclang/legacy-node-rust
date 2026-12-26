@@ -40,7 +40,7 @@ pub(super) fn read(p: &mut Process, i: usize) -> Result<bool> {
             }
         }
     }
-    p.pipes[i] = None;
+    super::release(&mut p.pipes[i]);
     Ok(true)
 }
 fn write(p: &mut Process, data: &mut &[u8]) -> Result<()> {
@@ -61,7 +61,7 @@ fn write(p: &mut Process, data: &mut &[u8]) -> Result<()> {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e),
             _ => (),
         }
-        p.pipes[0] = None
+        super::release(&mut p.pipes[0]);
     }
     Ok(())
 }
@@ -112,7 +112,7 @@ pub(super) fn pump(p: &mut Process, mut input: &[u8], timeout: u32) -> Result<()
         }
         if fds[3].revents != 0 {
             p.wait()?;
-            p.pipes[0] = None
+            super::release(&mut p.pipes[0]);
         }
     }
     Ok(())

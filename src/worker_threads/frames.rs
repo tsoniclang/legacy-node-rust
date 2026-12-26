@@ -110,7 +110,7 @@ impl Frame {
         // Register before sendmsg so a registration failure cannot commit the
         // transfer. The program thread cannot run this callback inside sendmsg.
         let watch = tsonic_runtime::wait::watch(reader.as_raw_fd(), false, move || {
-            // Keep the original fd number live as well as the poller's duplicate.
+            // Keep the borrowed descriptor live until the poller removes this handler.
             let _reader = &reader;
             drop(hold.take());
             Ok(false)
@@ -377,7 +377,17 @@ pub(super) struct Endpoint {
     pub input: Incoming,
     queue: VecDeque<Frame>,
 }
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        self.interrupt();
+    }
+}
 impl Endpoint {
+    fn interrupt(&self) {
+        if let Some(fd) = &self.fd {
+            let _ = tsonic_runtime::wait::interrupt(fd.as_raw_fd());
+        }
+    }
     pub fn new(fd: UnixStream, key: i64) -> Self {
         Self {
             fd: Some(fd),
@@ -412,9 +422,7 @@ impl Endpoint {
             self.input = Incoming::default();
         }
         self.closing = true;
-        if let Some(fd) = &self.fd {
-            let _ = tsonic_runtime::wait::interrupt(fd.as_raw_fd());
-        }
+        self.interrupt();
         if self.queue.is_empty() {
             self.fd = None
         }
@@ -463,6 +471,8 @@ impl Endpoint {
             }
         }
         if self.closing {
+            // Draining the queue may have registered a new write wait after finish.
+            self.interrupt();
             self.fd = None
         }
         Ok(true)

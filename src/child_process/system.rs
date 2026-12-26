@@ -90,15 +90,19 @@ struct Process {
     status: Option<i32>,
     killed: bool,
 }
+// The destination of a transferred pipe starts with no outstanding waits.
+fn release<T: AsRawFd>(slot: &mut Option<T>) -> Option<T> {
+    let file = slot.take()?;
+    let _ = wait::interrupt(file.as_raw_fd());
+    Some(file)
+}
 impl Process {
     fn stop_collection(&mut self) -> Result<()> {
         self.send(self.signal)?;
         // A descendant may keep its copy open. Transferred spawn streams
         // are no longer in this array and remain under the user's control.
         for end in &mut self.pipes {
-            if let Some(pipe) = end.take() {
-                let _ = wait::interrupt(pipe.as_raw_fd());
-            }
+            release(end);
         }
         Ok(())
     }
@@ -107,7 +111,7 @@ impl Process {
             let s = child.wait()?;
             self.status = s.code().or_else(|| s.signal().map(|v| -v));
             self.child = None;
-            self.monitor = None;
+            release(&mut self.monitor);
         }
         Ok(())
     }
@@ -122,6 +126,10 @@ impl Process {
 }
 impl Drop for Process {
     fn drop(&mut self) {
+        release(&mut self.monitor);
+        for pipe in &mut self.pipes {
+            release(pipe);
+        }
         if let Some(mut child) = self.child.take() {
             // Reap a detached child without blocking the program loop.
             if !matches!(child.try_wait(), Ok(Some(_))) {
@@ -156,11 +164,7 @@ pub fn startChild(p: &NativePlan, path: &str, limit: u32, signal: i32) -> Result
     Ok(NativeChild(Rc::new(RefCell::new(proc))))
 }
 pub fn childPipe(h: &NativeChild, index: i32) -> Option<NativeStream> {
-    h.0.borrow_mut()
-        .pipes
-        .get_mut(index as usize)?
-        .take()
-        .map(|f| stream_native::pipe(Some(f)))
+    release(h.0.borrow_mut().pipes.get_mut(index as usize)?).map(|f| stream_native::pipe(Some(f)))
 }
 pub fn endUnread(s: &NativeStream) {
     stream_native::end_unread(s)
@@ -206,7 +210,7 @@ pub fn waitStatus(h: &NativeChild) -> Result<()> {
     h.0.borrow_mut().wait()
 }
 pub fn closeInput(h: &NativeChild) {
-    h.0.borrow_mut().pipes[0] = None
+    release(&mut h.0.borrow_mut().pipes[0]);
 }
 /// tsonic:loop
 pub fn outputReady(
@@ -243,9 +247,35 @@ pub fn collectSync(h: &NativeChild, data: &[u8], timeout: u32) -> Result<()> {
 }
 #[cfg(feature = "worker_threads")]
 pub(crate) fn terminate(h: &NativeChild) -> Result<()> {
-    if let Some(fd) = &h.0.borrow().monitor {
-        let _ = wait::interrupt(fd.as_raw_fd());
-    }
     sendSignal(h, 9)?;
     waitStatus(h)
+}
+
+#[test]
+fn descriptor_order_reap_and_pipe_eof() {
+    wait::finish(async {
+        let plan = prepare("/usr/bin/true", &[], &None).unwrap();
+        let child = startChild(&plan, "", 64, 9).unwrap();
+        let exit = childReady(&child)?;
+        let output = outputReady(&child, 1)?;
+        waitStatus(&child).unwrap();
+        assert!(readOutput(&child, 1).unwrap());
+        drop(exit);
+        drop(output);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn descriptor_order_unpolled_child_wait() {
+    wait::finish(async {
+        let plan = prepare("/usr/bin/true", &[], &None).unwrap();
+        let child = startChild(&plan, "", 64, 9).unwrap();
+        let output = outputReady(&child, 1)?;
+        drop(child);
+        drop(output);
+        Ok(())
+    })
+    .unwrap();
 }

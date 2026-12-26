@@ -81,6 +81,11 @@ fn open(cfg: &Config) -> io::Result<Query> {
     let mut opts = Options::new();
     opts.set_tries(cfg.tries as u32)
         .set_socket_state_callback(move |fd, r, w| {
+            // c-ares delivers the final interest change before closing the
+            // socket, including on destruction of the last query handle.
+            if !r && !w {
+                let _ = wait::interrupt(fd);
+            }
             let mut f = watch.lock().unwrap();
             f.retain(|&n| n != fd && n != !fd);
             if r {
@@ -420,4 +425,21 @@ pub fn answerBytes(q: &Query, i: u32) -> io::Result<Vec<u8>> {
         .get_bin(TLSA_DATA)
         .unwrap_or_default()
         .to_vec())
+}
+
+#[test]
+fn descriptor_order_unpolled_query_wait() {
+    wait::finish(async {
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        let resolver = createResolverNative(None, None).unwrap();
+        resolverSetServersNative(&resolver, &[address.as_str().into()]).unwrap();
+        let query = beginQuery(&resolver, "test.invalid.", 1).unwrap();
+        assert!(interestCount(&query) > 0);
+        let pending = readiness(&query, 1)?;
+        drop(query);
+        drop(pending);
+        Ok(())
+    })
+    .unwrap();
 }

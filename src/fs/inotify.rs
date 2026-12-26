@@ -49,7 +49,22 @@ pub fn watchClosed(source: &NativeWatch) -> bool {
 }
 /// tsonic:loop
 pub fn watchClose(source: &NativeWatch) {
-    if let Some(w) = source.0.take() {
-        let _ = wait::interrupt(w.fd());
+    source.0.take();
+}
+impl Drop for host::Watch {
+    fn drop(&mut self) {
+        let _ = wait::interrupt(self.fd());
     }
+}
+
+#[test]
+fn descriptor_order_last_watch_handle() {
+    wait::finish(async {
+        let source = watchOpen(".", "", false).unwrap();
+        let pending = watchReady(&source)?;
+        drop(source);
+        drop(pending);
+        Ok(())
+    })
+    .unwrap();
 }

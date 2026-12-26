@@ -256,3 +256,15 @@ pub fn leaveRoom(h: &BroadcastChannelHandle) {
     SERVICE.with_borrow_mut(|s| s.rooms.retain(|r| r != h));
     finishPort(&h.writer)
 }
+
+#[test]
+fn descriptor_order_unpolled_port_wait() {
+    wait::finish(async {
+        let port = pair(1, 2).unwrap();
+        let pending = readReady(&port)?;
+        drop(port);
+        drop(pending);
+        Ok(())
+    })
+    .unwrap();
+}
