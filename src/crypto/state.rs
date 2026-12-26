@@ -62,7 +62,7 @@ pub(crate) fn input(s: &str, e: &str) -> Vec<u8> {
 }
 pub(crate) fn output(b: &[u8], e: &str) -> R<String> {
     Ok(match e.to_ascii_lowercase().replace('-', "").as_str() {
-        "hex" => b.iter().map(|v| format!("{v:02x}")).collect(),
+        "hex" => crate::string_decoder::decode(b, "hex"),
         "base64" => crate::text_base64::encodeBytes(b, false),
         "base64url" => crate::text_base64::encodeBytes(b, true),
         "binary" | "latin1" => b.iter().map(|&v| char::from(v)).collect(),

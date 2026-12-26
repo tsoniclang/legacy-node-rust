@@ -296,11 +296,18 @@ pub fn directoryKinds(path: &str, kinds: &mut Vec<u8>) -> io::Result<Vec<String>
     let mut rows = Vec::new();
     for entry in at("scandir", path, fs::read_dir(path))? {
         let e = entry?;
-        let mode = fs::symlink_metadata(e.path())?.mode();
-        rows.push((
-            e.file_name().to_string_lossy().into_owned(),
-            ((mode >> 12) & 15) as u8,
-        ))
+        // read_dir usually has the kind. Only special files need mode bits.
+        let kind = e.file_type()?;
+        let code = if kind.is_dir() {
+            4
+        } else if kind.is_file() {
+            8
+        } else if kind.is_symlink() {
+            10
+        } else {
+            ((fs::symlink_metadata(e.path())?.mode() >> 12) & 15) as u8
+        };
+        rows.push((e.file_name().to_string_lossy().into_owned(), code));
     }
     rows.sort();
     let (names, types) = rows.into_iter().unzip();
