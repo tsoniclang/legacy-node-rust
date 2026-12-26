@@ -70,12 +70,7 @@ impl Watch {
             let id = unsafe { libc::inotify_add_watch(self.fd(), name.as_ptr(), flags) };
             if id < 0 {
                 let e = io::Error::last_os_error();
-                if child
-                    && matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    )
-                {
+                if child && gone(&e) {
                     continue;
                 }
                 return Err(e);
@@ -83,9 +78,20 @@ impl Watch {
             if self.paths.insert(id, relative.clone()).is_some() || !self.recursive {
                 continue;
             }
-            for entry in fs::read_dir(path)? {
-                let e = entry?;
-                if e.file_type()?.is_dir() {
+            let entries = match fs::read_dir(path) {
+                Err(e) if child && gone(&e) => continue,
+                result => result?,
+            };
+            for entry in entries {
+                let e = match entry {
+                    Err(e) if gone(&e) => continue,
+                    r => r?,
+                };
+                let kind = match e.file_type() {
+                    Err(e) if gone(&e) => continue,
+                    r => r?,
+                };
+                if kind.is_dir() {
                     pending.push((e.path(), relative.join(e.file_name()), true))
                 }
             }
@@ -179,4 +185,10 @@ impl Watch {
             ));
         }
     }
+}
+fn gone(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }

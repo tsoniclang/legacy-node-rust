@@ -220,11 +220,15 @@ fn ready(fd: i32, events: i16) -> io::Result<bool> {
         events,
         revents: 0,
     };
-    // SAFETY: exactly one live pollfd, zero timeout.
-    if unsafe { libc::poll(&mut p, 1, 0) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(p.revents != 0)
+    loop {
+        // SAFETY: exactly one live pollfd, zero timeout.
+        if unsafe { libc::poll(&mut p, 1, 0) } >= 0 {
+            return Ok(p.revents != 0);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
     }
 }
 pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
@@ -237,16 +241,21 @@ pub fn takeBytes(port: &Adoption) -> io::Result<Option<Vec<u8>>> {
     }
     if s.fd == Some(0) && ready(0, libc::POLLIN)? {
         let mut bytes = vec![0; s.count as usize];
-        // SAFETY: read writes at most the initialized length. No buffered read-ahead hides bytes from the readiness check.
-        let n = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
-        if n < 0 {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::WouldBlock {
-                return Ok(None);
+        let n = loop {
+            // SAFETY: read writes at most the initialized length. No buffered read-ahead hides bytes from the readiness check.
+            let n = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
+            if n < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(None);
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-        let n = n as usize;
+            break n as usize;
+        };
         if n == 0 {
             s.eof = true;
             return Ok(None);
