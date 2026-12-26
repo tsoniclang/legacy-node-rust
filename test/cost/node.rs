@@ -1,6 +1,6 @@
-// flate2 1 with zlib, hex 0.4, sha2 0.10, hmac 0.12, url 2
+// flate2 1 with zlib, hex 0.4, sha2 0.10, openssl 0.10, url 2
 use flate2::{Compression, write::GzEncoder};
-use hmac::{Hmac, Mac};
+use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
@@ -79,14 +79,15 @@ fn digest(data: &[u8], keyed: bool) -> usize {
     };
     let mut total = 0;
     for _ in 0..2000 {
-        let bytes = if keyed {
-            let mut mac = Hmac::<Sha256>::new_from_slice(b"sample key").unwrap();
-            mac.update(data);
-            mac.finalize().into_bytes()
+        let value = if keyed {
+            let key = PKey::hmac(b"sample key").unwrap();
+            let mut mac = Signer::new(MessageDigest::sha256(), &key).unwrap();
+            let mut bytes = [0u8; 32];
+            let n = mac.sign_oneshot(&mut bytes, data).unwrap();
+            hex::encode(&bytes[..n])
         } else {
-            Sha256::digest(data)
+            hex::encode(Sha256::digest(data))
         };
-        let value = hex::encode(bytes);
         assert_eq!(value, expected);
         total += value.len();
     }
