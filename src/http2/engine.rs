@@ -86,7 +86,7 @@ impl PartialEq for NativeSession {
     }
 }
 #[derive(Clone)]
-pub struct NativeEvent(Rc<Event>);
+pub struct NativeEvent(Rc<RefCell<Event>>);
 impl PartialEq for NativeEvent {
     fn eq(&self, b: &Self) -> bool {
         Rc::ptr_eq(&self.0, &b.0)
@@ -189,27 +189,27 @@ pub fn nativeNext(s: &NativeSession) -> io::Result<Option<NativeEvent>> {
         .borrow_mut()
         .events
         .pop_front()
-        .map(|e| NativeEvent(Rc::new(e))))
+        .map(|e| NativeEvent(Rc::new(RefCell::new(e)))))
 }
 pub fn eventKind(e: &NativeEvent) -> u32 {
-    e.0.kind
+    e.0.borrow().kind
 }
 pub fn eventStream(e: &NativeEvent) -> u32 {
-    e.0.stream as u32
+    e.0.borrow().stream as u32
 }
 pub fn eventCode(e: &NativeEvent) -> u32 {
-    e.0.code
+    e.0.borrow().code
 }
 pub fn eventBytes(e: &NativeEvent) -> Vec<u8> {
-    e.0.data.clone()
+    std::mem::take(&mut e.0.borrow_mut().data)
 }
 pub fn eventFields(e: &NativeEvent) -> Vec<String> {
-    e.0.fields.clone()
+    std::mem::take(&mut e.0.borrow_mut().fields)
 }
 pub fn nativeHeaders(
     s: &NativeSession,
     id: i32,
-    fields: &[String],
+    fields: &[tsonic_runtime::Text],
     ending: bool,
     exclusive: bool,
 ) -> io::Result<u32> {
