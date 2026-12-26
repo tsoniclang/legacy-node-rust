@@ -105,9 +105,10 @@ fn query(key: &CStr, out: &mut [u8]) -> io::Result<usize> {
 pub fn systemUptime() -> io::Result<f64> {
     let mut t = [0; 16];
     query(c"kern.boottime", &mut t)?;
-    Ok(wall()
-        - i64::from_ne_bytes(t[..8].try_into().unwrap()) as f64
-        - i32::from_ne_bytes(t[8..12].try_into().unwrap()) as f64 / 1e6)
+    // Darwin libuv subtracts the two whole-second fields independently.
+    let now = crate::process::clock(libc::CLOCK_REALTIME).as_secs() as i64;
+    let boot = i64::from_ne_bytes(t[..8].try_into().unwrap());
+    Ok((now - boot) as f64)
 }
 pub fn totalMemory() -> io::Result<i64> {
     let mut n = [0; 8];
