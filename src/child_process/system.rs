@@ -90,6 +90,17 @@ struct Process {
     killed: bool,
 }
 impl Process {
+    fn stop_collection(&mut self) -> Result<()> {
+        self.send(self.signal)?;
+        // A descendant may keep its copy open. Transferred spawn streams
+        // are no longer in this array and remain under the user's control.
+        for end in &mut self.pipes {
+            if let Some(pipe) = end.take() {
+                let _ = wait::interrupt(pipe.as_raw_fd());
+            }
+        }
+        Ok(())
+    }
     fn wait(&mut self) -> Result<()> {
         if let Some(child) = &mut self.child {
             let s = child.wait()?;
@@ -169,9 +180,7 @@ pub fn sendSignal(h: &NativeChild, n: i32) -> Result<bool> {
     h.0.borrow_mut().send(n)
 }
 pub fn expired(h: &NativeChild) -> Result<()> {
-    let n = h.0.borrow().signal;
-    sendSignal(h, n)?;
-    Ok(())
+    h.0.borrow_mut().stop_collection()
 }
 /// tsonic:loop
 pub fn childReady(

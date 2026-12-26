@@ -33,7 +33,7 @@ pub(super) fn read(p: &mut Process, i: usize) -> Result<bool> {
             if start + n > p.limit {
                 if p.error.is_none() {
                     p.error = Some("ENOBUFS".into());
-                    p.send(p.signal)?;
+                    p.stop_collection()?;
                 }
             } else if n > 0 {
                 return Ok(false);
@@ -83,7 +83,7 @@ pub(super) fn pump(p: &mut Process, mut input: &[u8], timeout: u32) -> Result<()
         {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                p.send(p.signal)?;
+                p.stop_collection()?;
                 deadline = None
             } else {
                 delay = left.as_nanos().div_ceil(1000000).min(i32::MAX as u128) as i32
