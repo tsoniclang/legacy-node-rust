@@ -12,6 +12,8 @@
         "path/parts",
         "path/win32root",
         "system/context",
-        "text/join"
+        "text/join",
+        "timers/tokens",
+        "timers/wait"
     ]
 }

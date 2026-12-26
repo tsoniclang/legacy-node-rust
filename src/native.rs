@@ -6,3 +6,7 @@
 #[path = "string_decoder.rs"] pub mod string_decoder;
 #[path = "text/join.rs"] pub mod text_join;
 #[path = "text/base64.rs"] pub mod text_base64;
+#[path = "timers.rs"] pub mod timers;
+#[path = "timers/handles.rs"] mod timers_handles;
+#[path = "timers/tokens.rs"] pub mod timers_tokens;
+#[path = "timers/wait.rs"] pub mod timers_wait;

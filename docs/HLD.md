@@ -11,3 +11,7 @@ Tsonic owns argument validation, overloads, subscriptions and portable algorithm
 Paths use the shared lexical rules, including Windows paths on Unix. Only the working directory and environment require host access. File operations use std::fs and Unix metadata. Errors identify the path. Directory removal inspects links without following them. The executable precedes the original argument vector. Standard output and error are written as UTF-8 and flushed.
 
 Use libc (MIT or Apache-2.0) for Unix operations absent from std. Each unsafe call documents the lifetime and validity of its inputs.
+
+## Timers
+
+The loop owns registrations. Handles share cancellation and reference state. A referenced timer alone does not keep the program alive. Intervals count undelivered ticks. The timer handle implementation is pinned to globals-rust.

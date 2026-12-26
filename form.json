@@ -15,13 +15,21 @@
             "src/string_decoder.rules.json",
             "src/string_decoder.ts",
             "src/text/join.rules.json",
-            "src/text/join.ts"
+            "src/text/join.ts",
+            "src/timers.rules.json",
+            "src/timers.ts",
+            "src/timers/promises.ts",
+            "src/timers/tokens.rules.json",
+            "src/timers/tokens.ts",
+            "src/timers/wait.rules.json",
+            "src/timers/wait.ts"
         ]
     },
     "globals-rust": {
-        "commit": "c671e184a00b50503b5aaea1d70ccde393888a81",
+        "commit": "e12c0bc8bdd93521f1696095ed0242c2a705b144",
         "files": [
-            "src/text/base64.rs"
+            "src/text/base64.rs",
+            "src/timers/handles.rs"
         ]
     }
 }

@@ -10,3 +10,4 @@ publish = false
 path = "src/native.rs"
 
 [dependencies]
+tsonic_runtime = { path = "../rust/runtime" }
