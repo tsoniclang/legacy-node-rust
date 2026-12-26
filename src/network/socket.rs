@@ -1,11 +1,11 @@
 use crate::network_address::NativeAddress;
+use crate::system_errno::symbolic;
 use socket2::{Domain, Socket, TcpKeepalive, Type};
 use std::{
     cell::RefCell,
     io::{self, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr},
-    os::unix::{fs::MetadataExt, io::AsRawFd},
-    path::PathBuf,
+    os::unix::io::AsRawFd,
     rc::Rc,
     time::Duration,
 };
@@ -14,17 +14,75 @@ use tsonic_runtime::wait;
 struct State {
     socket: Socket,
     family: i32,
-    bound: Option<(PathBuf, u64, u64)>,
+    bound: Option<Bound>,
 }
 impl Drop for State {
     fn drop(&mut self) {
         let _ = wait::interrupt(self.socket.as_raw_fd());
-        if let Some((path, dev, ino)) = &self.bound
-            && let Ok(m) = path.symlink_metadata()
-            && m.dev() == *dev
-            && m.ino() == *ino
+        if let Some(b) = &self.bound {
+            b.remove()
+        }
+    }
+}
+struct Bound {
+    dir: std::fs::File,
+    name: std::ffi::CString,
+    dev: libc::dev_t,
+    ino: libc::ino_t,
+}
+impl Bound {
+    fn open(path: &std::path::Path) -> io::Result<Self> {
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let name = std::ffi::CString::new(
+            path.file_name()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+                .as_bytes(),
+        )?;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_DIRECTORY | libc::O_PATH;
+        #[cfg(target_os = "macos")]
+        let flags = libc::O_DIRECTORY;
+        let dir = std::fs::File::options()
+            .read(true)
+            .custom_flags(flags)
+            .open(parent)?;
+        Ok(Self {
+            dir,
+            name,
+            dev: 0,
+            ino: 0,
+        })
+    }
+    fn info(&self) -> io::Result<libc::stat> {
+        let mut stat = std::mem::MaybeUninit::uninit();
+        // The live directory anchors the name across chdir. Never follow a replacement symlink.
+        unsafe {
+            if libc::fstatat(
+                self.dir.as_raw_fd(),
+                self.name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(stat.assume_init())
+        }
+    }
+    fn remove(&self) {
+        if let Ok(m) = self.info()
+            && m.st_mode & libc::S_IFMT == libc::S_IFSOCK
+            && m.st_dev == self.dev
+            && m.st_ino == self.ino
         {
-            let _ = std::fs::remove_file(path);
+            // Same directory and terminated leaf as the verified stat above.
+            unsafe {
+                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
+            }
         }
     }
 }
@@ -37,7 +95,7 @@ impl PartialEq for NativeSocket {
 }
 impl NativeSocket {
     pub(crate) fn wrap(socket: Socket, family: i32) -> io::Result<Self> {
-        socket.set_nonblocking(true)?;
+        socket.set_nonblocking(true).map_err(symbolic)?;
         Ok(Self(Rc::new(RefCell::new(Some(State {
             socket,
             family,
@@ -45,6 +103,9 @@ impl NativeSocket {
         })))))
     }
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Socket) -> io::Result<T>) -> io::Result<T> {
+        self.raw(f).map_err(symbolic)
+    }
+    fn raw<T>(&self, f: impl FnOnce(&Socket) -> io::Result<T>) -> io::Result<T> {
         let b = self.0.borrow();
         let s = b.as_ref().ok_or_else(closed)?;
         f(&s.socket)
@@ -84,7 +145,8 @@ pub fn socketOpen(family: i32, datagram: bool) -> io::Result<NativeSocket> {
             domain,
             if datagram { Type::DGRAM } else { Type::STREAM },
             None,
-        )?,
+        )
+        .map_err(symbolic)?,
         family,
     )
 }
@@ -99,12 +161,18 @@ pub fn socketIdle(s: &NativeSocket) -> bool {
 }
 pub fn socketBind(s: &NativeSocket, a: &NativeAddress) -> io::Result<()> {
     let mut b = s.0.borrow_mut();
-    let state = b.as_mut().ok_or_else(closed)?;
-    state.socket.bind(&a.0)?;
-    if let Some(p) = a.0.as_pathname()
-        && let Ok(m) = p.symlink_metadata()
-    {
-        state.bound = Some((p.to_owned(), m.dev(), m.ino()));
+    let state = b.as_mut().ok_or_else(|| symbolic(closed()))?;
+    let bound =
+        a.0.as_pathname()
+            .map(Bound::open)
+            .transpose()
+            .map_err(symbolic)?;
+    state.socket.bind(&a.0).map_err(symbolic)?;
+    if let Some(mut bound) = bound {
+        let m = bound.info().map_err(symbolic)?;
+        bound.dev = m.st_dev;
+        bound.ino = m.st_ino;
+        state.bound = Some(bound);
     }
     Ok(())
 }
@@ -120,12 +188,25 @@ pub fn socketListen(s: &NativeSocket, n: i32) -> io::Result<()> {
     s.with(|fd| fd.listen(n))
 }
 pub fn socketAccept(s: &NativeSocket) -> io::Result<Option<NativeSocket>> {
-    s.with(|fd| attempt(|| fd.accept()))?
-        .map(|(socket, _)| NativeSocket::wrap(socket, s.family()))
-        .transpose()
+    s.with(|fd| {
+        attempt(|| {
+            loop {
+                match fd.accept() {
+                    Err(e)
+                        if matches!(e.raw_os_error(), Some(libc::ECONNABORTED | libc::EPROTO)) =>
+                    {
+                        continue;
+                    }
+                    r => break r,
+                }
+            }
+        })
+    })?
+    .map(|(socket, _)| NativeSocket::wrap(socket, s.family()))
+    .transpose()
 }
 pub fn socketStart(s: &NativeSocket, a: &NativeAddress) -> io::Result<bool> {
-    match s.with(|fd| fd.connect(&a.0)) {
+    match s.raw(|fd| fd.connect(&a.0)) {
         Err(e)
             if matches!(
                 e.raw_os_error(),
@@ -134,11 +215,12 @@ pub fn socketStart(s: &NativeSocket, a: &NativeAddress) -> io::Result<bool> {
         {
             Ok(false)
         }
-        r => r.map(|_| true),
+        r => r.map(|_| true).map_err(symbolic),
     }
 }
 pub fn socketConnected(s: &NativeSocket) -> io::Result<()> {
-    s.with(Socket::take_error)?.map_or(Ok(()), Err)
+    s.with(Socket::take_error)?
+        .map_or(Ok(()), |e| Err(symbolic(e)))
 }
 pub fn socketDisconnect(s: &NativeSocket) -> io::Result<()> {
     s.with(|fd| {
@@ -153,9 +235,9 @@ pub fn socketDisconnect(s: &NativeSocket) -> io::Result<()> {
     })
 }
 pub fn socketEnd(s: &NativeSocket, closing: bool) -> io::Result<()> {
-    match s.with(|fd| fd.shutdown(Shutdown::Write)) {
+    match s.raw(|fd| fd.shutdown(Shutdown::Write)) {
         Err(e) if closing && gone(&e) => Ok(()),
-        r => r,
+        r => r.map_err(symbolic),
     }
 }
 pub async fn socketDelay(ms: u32) -> io::Result<()> {
@@ -187,14 +269,14 @@ pub fn socketWritable(s: &NativeSocket) -> impl Future<Output = io::Result<()>> 
 }
 pub fn socketRead(s: &NativeSocket, count: u32, closing: bool) -> io::Result<Option<Vec<u8>>> {
     let mut buf = vec![0; count as usize];
-    match s.with(|mut fd| attempt(|| fd.read(&mut buf))) {
+    match s.raw(|mut fd| attempt(|| fd.read(&mut buf))) {
         Ok(Some(n)) => {
             buf.truncate(n);
             Ok(Some(buf))
         }
         Ok(None) => Ok(None),
         Err(e) if closing && gone(&e) => Ok(Some(vec![])),
-        Err(e) => Err(e),
+        Err(e) => Err(symbolic(e)),
     }
 }
 pub fn socketWrite(s: &NativeSocket, b: &[u8], off: u32) -> io::Result<u32> {

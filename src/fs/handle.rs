@@ -11,6 +11,7 @@ pub(crate) async fn job<T: Send + 'static>(
     tsonic_runtime::wait::work(f)
         .map_err(|e| io::Error::other(e.to_string()))?
         .await
+        .map_err(crate::system_errno::symbolic)
 }
 pub(crate) fn open_file(path: &str, flags: &str, mode: u32) -> io::Result<File> {
     let (read, write, append, exclusive, sync) = match flags {
@@ -58,12 +59,14 @@ pub(crate) fn read_at(
         Some(p) => file.read_at(data, p as u64),
         None => file.read(data),
     }
+    .map_err(crate::system_errno::symbolic)
 }
 pub(crate) fn write_at(mut file: &File, position: Option<i64>, data: &[u8]) -> io::Result<usize> {
     match position {
         Some(p) => file.write_at(data, p as u64),
         None => file.write(data),
     }
+    .map_err(crate::system_errno::symbolic)
 }
 use std::{
     os::fd::IntoRawFd,
@@ -113,7 +116,9 @@ fn status(code: i32) -> io::Result<()> {
     if code == 0 {
         Ok(())
     } else {
-        Err(io::Error::from_raw_os_error(code))
+        Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+            code,
+        )))
     }
 }
 pub struct FileHandleHandle(RefCell<Option<Arc<Open>>>, Closed);

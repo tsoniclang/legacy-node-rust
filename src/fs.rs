@@ -15,13 +15,7 @@ pub(crate) fn problem(call: &str, path: &str, e: io::Error) -> io::Error {
     let Some(code) = e.raw_os_error() else {
         return e;
     };
-    let (mut names, mut values) = (vec![], vec![]);
-    crate::system_host::errorRows(&mut names, &mut values);
-    let name = values
-        .iter()
-        .position(|v| *v == code)
-        .map(|i| names[i].as_str())
-        .unwrap_or("UNKNOWN");
+    let name = crate::system_errno::name(code);
     let message = e.to_string();
     let desc = message.split(" (os error ").next().unwrap_or(&message);
     io::Error::new(e.kind(), format!("{name}: {desc}, {call} '{path}'"))

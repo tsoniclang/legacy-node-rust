@@ -85,13 +85,8 @@ fn search(p: &Plan, path: &str) -> Result<Child> {
     Err(denied.unwrap_or_else(|| Error::from_raw_os_error(libc::ENOENT)))
 }
 fn name(e: Error) -> String {
-    let mut names = vec![];
-    let mut codes = vec![];
-    crate::system_host::errorRows(&mut names, &mut codes);
-    codes
-        .iter()
-        .position(|&v| Some(v) == e.raw_os_error())
-        .map(|i| names.swap_remove(i))
+    e.raw_os_error()
+        .map(|code| crate::system_errno::name(code).into())
         .unwrap_or_else(|| e.to_string())
 }
 #[cfg(target_os = "linux")]

@@ -263,7 +263,7 @@
         ]
     },
     "globals-rust": {
-        "commit": "0cfbcf84133aa321c63034e884b4034b72e32673",
+        "commit": "4d468a06f467b8572ffa36f6fb430261573c1a7d",
         "files": [
             "src/events/wake.rs",
             "src/intl/icu.rs",
@@ -274,6 +274,7 @@
             "src/network/socket.rs",
             "src/network/tls.rs",
             "src/performance/clock.rs",
+            "src/system/errno.rs",
             "src/text/base64.rs",
             "src/text/join.rs",
             "src/timers/handles.rs",

@@ -57,3 +57,4 @@
 #[path = "performance/clock.rs"] pub mod performance_clock;
 #[path = "perf_hooks/samples.rs"] pub mod perf_hooks_samples;
 #[path = "child_process/system.rs"] pub mod child_process_system;
+#[path = "system/errno.rs"] mod system_errno;

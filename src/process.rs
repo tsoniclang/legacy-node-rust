@@ -20,10 +20,13 @@ pub fn unsetVariable(name: &str) {
     crate::system_environment::change(name, None)
 }
 pub fn changeDirectory(path: &str) -> io::Result<()> {
-    env::set_current_dir(path)
+    env::set_current_dir(path).map_err(crate::system_errno::symbolic)
 }
 pub fn executablePath() -> io::Result<String> {
-    Ok(env::current_exe()?.to_string_lossy().into_owned())
+    Ok(env::current_exe()
+        .map_err(crate::system_errno::symbolic)?
+        .to_string_lossy()
+        .into_owned())
 }
 use std::{
     ffi::{CStr, CString},
@@ -79,12 +82,12 @@ pub fn groupNumbers() -> io::Result<Vec<u32>> {
     unsafe {
         let n = libc::getgroups(0, std::ptr::null_mut());
         if n < 0 {
-            return Err(io::Error::last_os_error());
+            return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
         }
         let mut v = vec![0; n as usize];
         let count = libc::getgroups(n, v.as_mut_ptr());
         if count < 0 {
-            return Err(io::Error::last_os_error());
+            return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
         }
         v.truncate(count as usize);
         let g = groupNumber(true);
@@ -96,7 +99,7 @@ pub fn groupNumbers() -> io::Result<Vec<u32>> {
 }
 fn ok(code: i32) -> io::Result<()> {
     if code < 0 {
-        Err(io::Error::last_os_error())
+        Err(crate::system_errno::symbolic(io::Error::last_os_error()))
     } else {
         Ok(())
     }
@@ -170,7 +173,9 @@ pub fn accountNumber(name: &str, user: bool) -> io::Result<u32> {
             &mut found,
         );
         if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
+            return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+                rc,
+            )));
         }
         if found.is_null() {
             return Err(io::Error::other("Unknown group"));
@@ -198,7 +203,9 @@ pub(crate) fn account(
             None => libc::getpwuid_r(id, pw.as_mut_ptr(), buf.as_mut_ptr(), buf.len(), &mut found),
         };
         if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
+            return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+                rc,
+            )));
         }
         if found.is_null() {
             return Err(io::Error::other("Unknown user"));
@@ -231,7 +238,9 @@ pub fn updateTitle(text: &str) -> io::Result<()> {
         // SAFETY: pthread_setname_np copies the live C string.
         let rc = unsafe { libc::pthread_setname_np(name.as_ptr()) };
         if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
+            return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+                rc,
+            )));
         }
     }
     TITLE.with_borrow_mut(|t| text.clone_into(t));

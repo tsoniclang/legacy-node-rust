@@ -61,7 +61,7 @@ pub fn scopeIndex(zone: &str) -> io::Result<u32> {
     // SAFETY: terminated interface name remains alive through this call.
     let i = unsafe { libc::if_nametoindex(s.as_ptr()) };
     if i == 0 {
-        Err(io::Error::last_os_error())
+        Err(crate::system_errno::symbolic(io::Error::last_os_error()))
     } else {
         Ok(i)
     }
@@ -74,13 +74,50 @@ pub fn numericAddress(host: &str, port: u16, scope: u32) -> Option<NativeAddress
     Some(SockAddr::from(a).into())
 }
 fn failure(code: i32) -> io::Error {
-    let label = match code {
-        libc::EAI_NONAME => "ENOTFOUND",
-        libc::EAI_AGAIN => "EAI_AGAIN",
-        libc::EAI_FAMILY => "EAI_FAMILY",
-        libc::EAI_SERVICE => "EAI_SERVICE",
-        _ => "EAI_FAIL",
-    };
+    if code == libc::EAI_SYSTEM {
+        return crate::system_errno::symbolic(io::Error::last_os_error());
+    }
+    #[cfg(target_os = "linux")]
+    let (key, names) = (
+        code.unsigned_abs(),
+        [
+            "EAI_BADFLAGS",
+            "ENOTFOUND",
+            "EAI_AGAIN",
+            "EAI_FAIL",
+            "ENOTFOUND",
+            "EAI_FAMILY",
+            "EAI_SOCKTYPE",
+            "EAI_SERVICE",
+            "EAI_ADDRFAMILY",
+            "EAI_MEMORY",
+            "EAI_SYSTEM",
+            "EAI_OVERFLOW",
+        ],
+    );
+    #[cfg(target_os = "macos")]
+    let (key, names) = (
+        code as u32,
+        [
+            "EAI_ADDRFAMILY",
+            "EAI_AGAIN",
+            "EAI_BADFLAGS",
+            "EAI_FAIL",
+            "EAI_FAMILY",
+            "EAI_MEMORY",
+            "ENOTFOUND",
+            "ENOTFOUND",
+            "EAI_SERVICE",
+            "EAI_SOCKTYPE",
+            "EAI_SYSTEM",
+            "EAI_BADHINTS",
+            "EAI_PROTOCOL",
+            "EAI_OVERFLOW",
+        ],
+    );
+    let label = names
+        .get(key.wrapping_sub(1) as usize)
+        .map_or_else(|| format!("EAI_{code}"), |s| s.to_string());
     io::Error::other(format!("{label}: address resolution failed"))
 }
 fn resolve(

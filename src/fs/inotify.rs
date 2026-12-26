@@ -15,11 +15,12 @@ impl PartialEq for NativeWatch {
 }
 pub fn watchOpen(path: &str, basename: &str, recursive: bool) -> io::Result<NativeWatch> {
     host::Watch::open(path, basename, recursive)
+        .map_err(crate::system_errno::symbolic)
         .map(|w| NativeWatch(Rc::new(RefCell::new(Some(w)))))
 }
 pub fn watchNext(source: &NativeWatch) -> io::Result<Option<String>> {
     match source.0.borrow_mut().as_mut() {
-        Some(w) => w.next(),
+        Some(w) => w.next().map_err(crate::system_errno::symbolic),
         None => Ok(None),
     }
 }

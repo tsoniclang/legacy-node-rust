@@ -105,3 +105,7 @@ exit uses a pidfd on Linux or an EVFILT_PROC queue on macOS. The parent
 owns each nonblocking pipe until it transfers the pipe to a stream.
 Synchronous collection polls all pipes and process exit together. Stream
 notifications for standard descriptors exclude pipes.
+
+The globals errno table also supplies os.constants.errno, child launch
+codes and filesystem and process errors. Sockets classify retryable
+errors first. Relative listeners keep the directory open across chdir.
