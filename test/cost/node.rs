@@ -3,10 +3,12 @@ use flate2::{Compression, write::GzEncoder};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
+    rc::Rc,
     time::Instant,
 };
 
@@ -52,17 +54,21 @@ fn files(name: &str) -> usize {
 }
 
 fn events() -> usize {
-    let count = Cell::new(0);
+    let count = Cell::new(0u32);
     let first = |n| count.set(count.get() + n);
     let second = |n| count.set(count.get() + n);
-    let mut listeners: Vec<&dyn Fn(usize)> = vec![&first, &second];
+    let listeners: Rc<[Box<dyn Fn(u32) + '_>]> =
+        Rc::from([Box::new(first) as Box<dyn Fn(u32)>, Box::new(second)]);
+    let events = RefCell::new(HashMap::from([(String::from("message"), listeners)]));
     for i in 0..200000 {
-        for listener in &listeners {
+        // Release the map before dispatch. A callback can change the next snapshot.
+        let snapshot = events.borrow().get("message").unwrap().clone();
+        for listener in snapshot.iter() {
             listener(i % 7);
         }
     }
-    listeners.clear();
-    count.get()
+    events.borrow_mut().clear();
+    count.get() as usize
 }
 
 fn digest(data: &[u8], keyed: bool) -> usize {
