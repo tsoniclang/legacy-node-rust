@@ -1,6 +1,6 @@
 {
     "node-mojo": {
-        "commit": "b084d7fa4a208e7f222eefe2b72159a3363c54ce",
+        "commit": "e4a2b6252448e5a81f607f945926890976fad9b2",
         "files": [
             "src/buffer.rules.json",
             "src/buffer.ts",
@@ -37,6 +37,8 @@
             "src/fs/watch-handles.ts",
             "src/fs/watch.ts",
             "src/fs/watcher.ts",
+            "src/intl/icu.rules.json",
+            "src/intl/icu.ts",
             "src/os.rules.json",
             "src/os.ts",
             "src/os/constants.ts",
@@ -85,9 +87,11 @@
             "src/system/context.ts",
             "src/system/host.rules.json",
             "src/system/host.ts",
+            "src/text/hex.ts",
             "src/text/join.rules.json",
             "src/text/join.ts",
             "src/text/order.ts",
+            "src/text/utf8.ts",
             "src/timers.rules.json",
             "src/timers.ts",
             "src/timers/promises.ts",
@@ -95,6 +99,23 @@
             "src/timers/tokens.ts",
             "src/timers/wait.rules.json",
             "src/timers/wait.ts",
+            "src/url.ts",
+            "src/url/authority.ts",
+            "src/url/host.rules.json",
+            "src/url/host.ts",
+            "src/url/ipv4.ts",
+            "src/url/ipv6.ts",
+            "src/url/legacy.ts",
+            "src/url/list.ts",
+            "src/url/params.rules.json",
+            "src/url/params.ts",
+            "src/url/parser.ts",
+            "src/url/parts.ts",
+            "src/url/path.ts",
+            "src/url/percent.ts",
+            "src/url/query.ts",
+            "src/url/record.ts",
+            "src/url/setters.ts",
             "src/util/format.ts",
             "src/util/inspect.ts",
             "src/util/numbers.ts",
@@ -103,11 +124,13 @@
         ]
     },
     "globals-rust": {
-        "commit": "028aac8bda169150bcb2ebe614bf91547b47c88c",
+        "commit": "33ccddabb64bfe2bbc4a9ab2de8dce66060fe5e3",
         "files": [
             "src/events/wake.rs",
+            "src/intl/icu.rs",
             "src/text/base64.rs",
-            "src/timers/handles.rs"
+            "src/timers/handles.rs",
+            "src/url/host.rs"
         ]
     }
 }

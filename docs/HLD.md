@@ -33,3 +33,9 @@ One dispatcher per program hook takes a snapshot of listener IDs and looks each 
 ## File notifications
 
 Linux registers one inotify queue per watch and follows descendant directories for recursive watches. macOS uses kqueue vnode notifications for individual files and FSEvents for directories. A serial dispatch queue copies directory events to an inbox and wakes the program thread through a socket. The queue drains before the inbox is freed. Closing a watch interrupts a pending readiness wait before releasing its descriptor.
+
+## URLs
+
+The pinned Tsonic parser owns URL syntax. The host converter uses the idna crate (MIT or Apache-2.0) for nontransitional UTS 46 processing without DNS length checks. The Node wrapper retains its parameter handle across URL assignment. Replacing a query refreshes that handle and clears its mutation flag.
+
+The idna adapter uses ICU4X data and libraries under Unicode-3.0.

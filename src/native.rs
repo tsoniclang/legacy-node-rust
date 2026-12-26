@@ -28,3 +28,6 @@
 #[path = "system/host.rs"] pub mod system_host;
 #[path = "fs/inotify.rs"] pub mod fs_inotify;
 #[cfg(target_os = "macos")] #[path = "system/macos.rs"] mod system_macos;
+#[path = "intl/icu.rs"] pub mod intl_icu;
+#[path = "url/host.rs"] pub mod url_host;
+#[path = "url/params.rs"] pub mod url_params;
