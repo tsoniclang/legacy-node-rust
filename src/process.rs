@@ -141,7 +141,8 @@ pub fn setNumber(user: bool, effective: bool, number: u32) -> io::Result<()> {
         }
     })
 }
-pub fn setSupplementary(groups: &[u32]) -> io::Result<()> {
+// The native declaration borrows a list. A slice has a distinct ABI.
+pub fn setSupplementary(groups: &Vec<u32>) -> io::Result<()> {
     // SAFETY: groups contains exactly the supplied number of gids.
     ok(unsafe {
         libc::setgroups(
