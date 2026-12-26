@@ -118,9 +118,18 @@ A worker is a child executable, using the same argument, environment
 and pipe handling as child_process. It inherits one end of a Unix socket
 pair. The other end sends the initial frame. rustix (MIT or Apache-2.0)
 provides sendmsg, recvmsg and poll under the worker_threads feature.
-Frames carry a tag, a four-byte little-endian length, payload and at most
-one transferred port. A queued write owns the transferred descriptor
-until the first successful send. Broadcast rooms live on the program thread.
+Frames carry a tag, a little-endian uint32 payload length and the payload.
+On transfer the first byte carries up to 253 descriptors, the socket first.
+Before the payload come the undelivered input bytes, the unsent output
+bytes and a table of offsets. Each section starts with its uint32 count.
+For each additional descriptor one uint32 marks input (0xffffffff) or
+its byte offset in output. Output offsets are nondecreasing and in bounds.
+The reader never reads into the next frame. Dispatch keeps its current
+payload for all listeners and excludes it from a handoff.
+The outgoing frame owns duplicates until its first successful send.
+Only acceptance retires the old endpoint, interrupting both waits. The
+new owner resumes pending output immediately, before its own messages.
+Broadcast rooms live on the program thread.
 A timeout on captured output spans both process exit and pipe collection.
 Once it fires or an output overflows, the parent interrupts pending reads,
 closes its captured pipes and waits only for the direct child. Pipes

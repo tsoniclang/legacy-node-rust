@@ -17,30 +17,85 @@ pub(super) fn closed() -> Error {
 pub(super) struct Frame {
     bytes: Vec<u8>,
     sent: usize,
-    attachment: Option<OwnedFd>,
+    rights: Vec<OwnedFd>,
 }
+const LIMIT: usize = 253;
+const INPUT: u32 = u32::MAX;
+
+fn count(n: usize) -> Result<u32> {
+    u32::try_from(n)
+        .map_err(|_| Error::other("ERR_OUT_OF_RANGE: A worker message exceeds the byte list range"))
+}
+
 impl Frame {
-    pub fn new(tag: u8, data: &[u8], attachment: Option<OwnedFd>) -> Result<Self> {
-        let len = u32::try_from(data.len()).map_err(|_| {
-            Error::other("ERR_OUT_OF_RANGE: A worker message exceeds the byte list range")
-        })?;
-        let mut bytes = Vec::with_capacity(data.len() + 5);
-        bytes.push(tag);
-        bytes.extend(len.to_le_bytes());
-        bytes.extend_from_slice(data);
-        Ok(Self {
-            bytes,
+    pub fn new(tag: u8, data: &[u8], port: Option<&Endpoint>) -> Result<Self> {
+        let mut frame = Self {
+            bytes: vec![tag],
             sent: 0,
-            attachment,
-        })
+            rights: Vec::new(),
+        };
+        frame.bytes.extend(count(data.len())?.to_le_bytes());
+        if let Some(port) = port {
+            frame.take_state(port)?;
+        }
+        frame.bytes.try_reserve(data.len()).map_err(Error::other)?;
+        frame.bytes.extend_from_slice(data);
+        Ok(frame)
+    }
+    // Snapshot before enqueue. The source remains intact if a duplicate,
+    // allocation or the initial send fails.
+    fn take_state(&mut self, port: &Endpoint) -> Result<()> {
+        let input = &port.input;
+        let (prefix, attached) = if input.delivered {
+            (&[][..], &[][..])
+        } else {
+            (input.bytes.as_slice(), input.rights.as_slice())
+        };
+        let mut n = attached.len();
+        let mut length = 0usize;
+        for frame in &port.queue {
+            length += frame.bytes.len() - frame.sent;
+            n += frame.rights.len();
+        }
+        if n >= LIMIT {
+            return Err(Error::other(
+                "ERR_INVALID_TRANSFER_OBJECT: More than 253 descriptors",
+            ));
+        }
+        let incoming = count(prefix.len())?;
+        let outgoing = count(length)?;
+        self.bytes
+            .try_reserve(12 + prefix.len() + length + n * 4)
+            .map_err(Error::other)?;
+        self.rights
+            .push(port.socket()?.as_fd().try_clone_to_owned()?);
+        self.bytes.extend(incoming.to_le_bytes());
+        self.bytes.extend_from_slice(prefix);
+        self.bytes.extend(outgoing.to_le_bytes());
+        for frame in &port.queue {
+            self.bytes.extend_from_slice(&frame.bytes[frame.sent..]);
+        }
+        self.bytes.extend((n as u32).to_le_bytes());
+        self.record(INPUT, attached)?;
+        let mut offset = 0;
+        for frame in &port.queue {
+            self.record(offset, &frame.rights)?;
+            offset += (frame.bytes.len() - frame.sent) as u32;
+        }
+        Ok(())
+    }
+    fn record(&mut self, offset: u32, rights: &[OwnedFd]) -> Result<()> {
+        for fd in rights {
+            self.rights.push(fd.try_clone()?);
+            self.bytes.extend(offset.to_le_bytes());
+        }
+        Ok(())
     }
     fn send(&mut self, fd: &UnixStream) -> rustix::io::Result<usize> {
-        let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let descriptors = self.attachment.as_ref().map(|a| [a.as_fd()]);
+        let mut buf = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(LIMIT))];
+        let descriptors: Vec<_> = self.rights.iter().map(AsFd::as_fd).collect();
         let mut control = SendAncillaryBuffer::new(&mut buf);
-        if let Some(a) = &descriptors
-            && !control.push(SendAncillaryMessage::ScmRights(a))
-        {
+        if !descriptors.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&descriptors)) {
             return Err(Errno::INVAL);
         }
         #[cfg(target_os = "linux")]
@@ -57,17 +112,16 @@ impl Frame {
 }
 #[derive(Default)]
 pub(super) struct Incoming {
-    header: [u8; 5],
-    filled: usize,
-    pub data: Vec<u8>,
-    pub attachment: Option<OwnedFd>,
+    bytes: Vec<u8>,
+    payload: usize,
+    delivered: bool,
+    rights: Vec<OwnedFd>,
 }
-fn read(
-    fd: &UnixStream,
-    buf: &mut [u8],
-    attachment: &mut Option<OwnedFd>,
-) -> Result<Option<usize>> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+fn invalid_prefix() -> Error {
+    Error::other("ERR_INVALID_TRANSFER_OBJECT: Invalid worker input prefix")
+}
+fn read(fd: &UnixStream, buf: &mut [u8], rights: &mut Vec<OwnedFd>) -> Result<Option<usize>> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(LIMIT))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     #[cfg(target_os = "linux")]
     let flags = RecvFlags::CMSG_CLOEXEC;
@@ -89,12 +143,12 @@ fn read(
     for entry in control.drain() {
         if let RecvAncillaryMessage::ScmRights(fds) = entry {
             for item in fds {
-                if attachment.is_some() {
+                if rights.len() >= LIMIT {
                     return Err(Error::other("ERR_INVALID_TRANSFER_OBJECT: Extra port"));
                 }
                 #[cfg(target_os = "macos")]
                 rustix::io::fcntl_setfd(&item, rustix::io::FdFlags::CLOEXEC).map_err(host)?;
-                *attachment = Some(item);
+                rights.push(item);
             }
         }
     }
@@ -102,35 +156,106 @@ fn read(
 }
 impl Incoming {
     pub fn tag(&self) -> u8 {
-        self.header[0]
+        self.bytes.first().copied().unwrap_or(0)
     }
-    pub fn receive(&mut self, fd: &UnixStream) -> Result<i32> {
-        while self.filled < 5 {
-            match read(fd, &mut self.header[self.filled..], &mut self.attachment)? {
-                None => return Ok(0),
-                Some(0) if self.filled == 0 => return Ok(-1),
-                Some(0) => {
-                    return Err(Error::other(
-                        "ERR_MESSAGE_PORT_CLOSED: Incomplete worker header",
-                    ));
-                }
-                Some(n) => self.filled += n,
+    pub fn delivered_data(&mut self) -> &[u8] {
+        self.delivered = true;
+        self.data()
+    }
+    pub fn data(&self) -> &[u8] {
+        &self.bytes[self.payload..]
+    }
+    fn state_size(&mut self, fd: &UnixStream) -> Result<Option<usize>> {
+        if self.fill(fd, 9)? == 0 {
+            return Ok(None);
+        }
+        let out = 9 + self.length(5);
+        if self.fill(fd, out + 4)? == 0 {
+            return Ok(None);
+        }
+        let size = self.length(out);
+        let table = out + 4 + size;
+        if self.fill(fd, table + 4)? == 0 {
+            return Ok(None);
+        }
+        let entries = self.length(table);
+        if entries + 1 != self.rights.len() {
+            return Err(invalid_prefix());
+        }
+        let end = table + 4 + 4 * entries;
+        if self.fill(fd, end)? == 0 {
+            return Ok(None);
+        }
+        let mut last = None;
+        for i in (table + 4..end).step_by(4) {
+            let offset = self.length(i);
+            if offset == INPUT as usize && last.is_none() && out > 9 {
+                continue;
             }
+            if offset >= size || last.is_some_and(|n| offset < n) {
+                return Err(invalid_prefix());
+            }
+            last = Some(offset);
         }
-        if self.tag() > 2 {
-            return Err(Error::other(
-                "ERR_INVALID_ARG_VALUE: Unknown worker message",
-            ));
+        Ok(Some(end))
+    }
+    pub fn start_state(&mut self, key: i64) -> Option<Endpoint> {
+        self.delivered = true;
+        if self.rights.is_empty() {
+            return None;
         }
-        let len = u32::from_le_bytes(self.header[1..].try_into().unwrap()) as usize;
-        while self.data.len() < len {
-            let start = self.data.len();
-            self.data.resize(len.min(start + 65536), 0);
-            let result = read(fd, &mut self.data[start..], &mut self.attachment);
-            self.data
+        let out = 9 + self.length(5);
+        let table = out + 4 + self.length(out);
+        let mut rights = std::mem::take(&mut self.rights).into_iter();
+        let mut port = Endpoint::new(rights.next()?.into(), key);
+        port.input.bytes.extend_from_slice(&self.bytes[9..out]);
+        let mut start = out + 4;
+        let mut group = Vec::new();
+        for (i, fd) in rights.enumerate() {
+            let offset = self.length(table + 4 + 4 * i);
+            if offset == INPUT as usize {
+                port.input.rights.push(fd);
+                continue;
+            }
+            let next = out + 4 + offset;
+            if next > start {
+                port.queue.push_back(Frame {
+                    bytes: self.bytes[start..next].to_vec(),
+                    sent: 0,
+                    rights: group,
+                });
+                group = Vec::new();
+                start = next;
+            }
+            group.push(fd);
+        }
+        if start < table {
+            port.queue.push_back(Frame {
+                bytes: self.bytes[start..table].to_vec(),
+                sent: 0,
+                rights: group,
+            });
+        }
+        port.resume = !port.queue.is_empty();
+        Some(port)
+    }
+    // Never consume bytes or rights belonging to the following frame.
+    fn fill(&mut self, fd: &UnixStream, end: usize) -> Result<i32> {
+        while self.bytes.len() < end {
+            let start = self.bytes.len();
+            let n = (end - start).min(65536);
+            self.bytes.try_reserve(n).map_err(Error::other)?;
+            self.bytes.resize(start + n, 0);
+            let previous = self.rights.len();
+            let result = read(fd, &mut self.bytes[start..], &mut self.rights);
+            if start != 0 && self.rights.len() != previous {
+                return Err(invalid_prefix());
+            }
+            self.bytes
                 .truncate(start + result.as_ref().ok().copied().flatten().unwrap_or(0));
             match result? {
                 None => return Ok(0),
+                Some(0) if start == 0 => return Ok(-1),
                 Some(0) => {
                     return Err(Error::other(
                         "ERR_MESSAGE_PORT_CLOSED: Incomplete worker message",
@@ -140,6 +265,33 @@ impl Incoming {
             }
         }
         Ok(1)
+    }
+    fn length(&self, offset: usize) -> usize {
+        u32::from_le_bytes(self.bytes[offset..offset + 4].try_into().unwrap()) as usize
+    }
+    pub fn receive(&mut self, fd: &UnixStream) -> Result<i32> {
+        let status = self.fill(fd, 5)?;
+        if status != 1 {
+            return Ok(status);
+        }
+        if self.tag() > 2 {
+            return Err(Error::other(
+                "ERR_INVALID_ARG_VALUE: Unknown worker message",
+            ));
+        }
+        self.payload = if self.rights.is_empty() {
+            5
+        } else {
+            let Some(size) = self.state_size(fd)? else {
+                return Ok(0);
+            };
+            size
+        };
+        let end = self.payload + self.length(1);
+        if self.bytes.len() > end {
+            return Err(invalid_prefix());
+        }
+        self.fill(fd, end)
     }
     pub fn initial(fd: &UnixStream) -> Result<Self> {
         let mut frame = Self::default();
@@ -168,6 +320,7 @@ pub(super) struct Endpoint {
     pub started: bool,
     pub closing: bool,
     ended: bool,
+    resume: bool,
     pub input: Incoming,
     queue: VecDeque<Frame>,
 }
@@ -179,6 +332,7 @@ impl Endpoint {
             started: false,
             closing: false,
             ended: false,
+            resume: false,
             input: Incoming::default(),
             queue: VecDeque::new(),
         }
@@ -190,9 +344,20 @@ impl Endpoint {
         if !self.started {
             return Ok(0);
         }
-        self.input.receive(self.fd.as_ref().ok_or_else(closed)?)
+        let result = self.input.receive(self.fd.as_ref().ok_or_else(closed)?);
+        if result.is_err() {
+            self.input = Incoming::default();
+        }
+        result
+    }
+    pub fn retire(&mut self) {
+        self.queue.clear();
+        self.finish();
     }
     pub fn finish(&mut self) {
+        if !self.input.delivered {
+            self.input = Incoming::default();
+        }
         self.closing = true;
         if let Some(fd) = &self.fd {
             let _ = tsonic_runtime::wait::interrupt(fd.as_raw_fd());
@@ -214,6 +379,12 @@ impl Endpoint {
         }
         self.flush().map(|done| !done)
     }
+    pub fn resume(&mut self) -> Result<bool> {
+        if !std::mem::take(&mut self.resume) || self.closing {
+            return Ok(false);
+        }
+        self.flush().map(|done| !done)
+    }
     pub fn flush(&mut self) -> Result<bool> {
         let Some(fd) = &self.fd else { return Ok(true) };
         while let Some(frame) = self.queue.front_mut() {
@@ -231,7 +402,7 @@ impl Endpoint {
                 }
                 Ok(n) => {
                     frame.sent += n;
-                    frame.attachment = None;
+                    frame.rights.clear();
                     if frame.sent == frame.bytes.len() {
                         self.queue.pop_front();
                     }

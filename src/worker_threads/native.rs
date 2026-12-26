@@ -67,7 +67,7 @@ pub fn dataKind() -> i32 {
     SERVICE.with_borrow(|s| s.payload.tag().into())
 }
 pub fn dataBytes() -> Vec<u8> {
-    SERVICE.with_borrow(|s| s.payload.data.clone())
+    SERVICE.with_borrow(|s| s.payload.data().to_vec())
 }
 pub fn dataText() -> Result<String> {
     String::from_utf8(dataBytes()).map_err(Error::other)
@@ -164,14 +164,18 @@ pub fn byteMessage(h: &MessagePortHandle) -> bool {
     h.wire.borrow().input.tag() == 2
 }
 pub fn readBytes(h: &MessagePortHandle) -> Vec<u8> {
-    h.wire.borrow().input.data.clone()
+    h.wire.borrow_mut().input.delivered_data().to_vec()
 }
 pub fn readText(h: &MessagePortHandle) -> Result<String> {
     String::from_utf8(readBytes(h)).map_err(Error::other)
 }
 pub fn readPort(h: &MessagePortHandle, key: i64) -> Option<MessagePortHandle> {
-    if let Some(fd) = h.wire.borrow_mut().input.attachment.take() {
-        *h.attached.borrow_mut() = Some(MessagePortHandle::new(fd.into(), key))
+    if let Some(endpoint) = h.wire.borrow_mut().input.start_state(key) {
+        let port = MessagePortHandle {
+            wire: Rc::new(RefCell::new(endpoint)),
+            attached: Default::default(),
+        };
+        *h.attached.borrow_mut() = Some(port)
     }
     h.attached.borrow().clone()
 }
@@ -184,7 +188,7 @@ fn post(
     if portIsClosed(h) {
         return Err(closed());
     }
-    let fd = if let Some(peer) = port {
+    let frame = if let Some(peer) = port {
         if peer == h {
             return Err(Error::other(
                 "ERR_INVALID_TRANSFER_OBJECT: Cannot transfer the sending port",
@@ -193,14 +197,14 @@ fn post(
         if portIsClosed(peer) {
             return Err(closed());
         }
-        Some(peer.wire.borrow().socket()?.as_fd().try_clone_to_owned()?)
+        let endpoint = peer.wire.borrow();
+        Frame::new(tag, data, Some(&endpoint))?
     } else {
-        None
+        Frame::new(tag, data, None)?
     };
-    let frame = Frame::new(tag, data, fd)?;
     let pending = h.wire.borrow_mut().enqueue(frame)?;
     if let Some(peer) = port {
-        finishPort(peer)
+        peer.wire.borrow_mut().retire()
     }
     Ok(pending)
 }
@@ -214,6 +218,9 @@ pub fn postBytes(h: &MessagePortHandle, b: &[u8], p: &Option<MessagePortHandle>)
 }
 pub fn postEmpty(h: &MessagePortHandle) -> Result<bool> {
     post(h, 0, &[], None)
+}
+pub fn resumeWriting(h: &MessagePortHandle) -> Result<bool> {
+    h.wire.borrow_mut().resume()
 }
 pub fn flush(h: &MessagePortHandle) -> Result<bool> {
     h.wire.borrow_mut().flush()

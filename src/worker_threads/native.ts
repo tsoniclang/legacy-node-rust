@@ -76,6 +76,7 @@ export declare function postText(handle: MessagePortHandle, data: string, port: 
 export declare function postEmpty(handle: MessagePortHandle): boolean;
 export declare function writeReady(handle: MessagePortHandle): Task<void>;
 export declare function flush(handle: MessagePortHandle): boolean;
+export declare function resumeWriting(handle: MessagePortHandle): boolean;
 export declare function joinRoom(name: string, first: int64, second: int64): BroadcastChannelHandle;
 export declare function channelName(handle: BroadcastChannelHandle): string;
 export declare function roomReader(handle: BroadcastChannelHandle): MessagePortHandle;
