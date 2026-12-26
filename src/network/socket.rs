@@ -378,6 +378,10 @@ fn multicast_byte(fd: &Socket, option: i32, value: u8) -> io::Result<()> {
     }
 }
 pub fn socketTTL(s: &NativeSocket, ttl: u32, multi: bool) -> io::Result<()> {
+    // OS socket options can treat -1 as a default or truncate to one byte.
+    if ttl > 255 || (!multi && ttl == 0) {
+        return Err(symbolic(io::Error::from_raw_os_error(libc::EINVAL)));
+    }
     s.with(|fd| match (s.family(), multi) {
         (6, true) => fd.set_multicast_hops_v6(ttl),
         (6, false) => fd.set_unicast_hops_v6(ttl),
@@ -385,8 +389,7 @@ pub fn socketTTL(s: &NativeSocket, ttl: u32, multi: bool) -> io::Result<()> {
         (_, true) => multicast_byte(
             fd,
             libc::IP_MULTICAST_TTL,
-            ttl.try_into()
-                .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?,
+            ttl as u8,
         ),
         #[cfg(not(target_os = "macos"))]
         (_, true) => fd.set_multicast_ttl_v4(ttl),
@@ -420,6 +423,13 @@ pub fn socketMembership(
     if s.family() != crate::network_address::addressFamily(g) {
         return Err(io::Error::other(
             "EINVAL: Multicast group has a different address family",
+        ));
+    }
+    if let Some(interface) = &local
+        && crate::network_address::addressFamily(interface) != s.family()
+    {
+        return Err(io::Error::other(
+            "EINVAL: Multicast interface has a different address family",
         ));
     }
     let local = local.and_then(|v| v.0.as_socket());
