@@ -1,7 +1,6 @@
-// flate2 1 with zlib, hex 0.4, sha2 0.10, openssl 0.10, url 2
+// flate2 1 with zlib, hex 0.4, openssl 0.10, url 2
 use flate2::{Compression, write::GzEncoder};
 use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
-use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -86,7 +85,7 @@ fn digest(data: &[u8], keyed: bool) -> usize {
             let n = mac.sign_oneshot(&mut bytes, data).unwrap();
             hex::encode(&bytes[..n])
         } else {
-            hex::encode(Sha256::digest(data))
+            hex::encode(openssl::hash::hash(MessageDigest::sha256(), data).unwrap())
         };
         assert_eq!(value, expected);
         total += value.len();
