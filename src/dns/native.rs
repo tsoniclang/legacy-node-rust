@@ -95,7 +95,7 @@ fn open(cfg: &Config) -> io::Result<Query> {
     }
     let mut c = Channel::with_options(opts).map_err(dns)?;
     if let Some(servers) = &cfg.servers {
-        c.set_servers(servers).map_err(dns)?;
+        c.set_servers(servers).map_err(|_| invalid_server())?;
     }
     if let Some((v4, v6)) = cfg.local {
         c.set_local_ipv4(v4).set_local_ipv6(v6);
@@ -149,18 +149,22 @@ pub fn resolverSetLocalAddressNative(
     ));
     Ok(())
 }
+fn invalid_server() -> io::Error {
+    io::Error::other("ERR_INVALID_IP_ADDRESS: Invalid DNS server address")
+}
 pub fn resolverSetServersNative(r: &ResolverRef, servers: &[String]) -> io::Result<()> {
     if servers
         .iter()
         .any(|s| s.is_empty() || s.contains([',', '\0']))
     {
-        return Err(io::Error::other(
-            "ERR_INVALID_IP_ADDRESS: Invalid DNS server address",
-        ));
+        return Err(invalid_server());
     }
 
     let q = open(&r.0.borrow())?;
-    q.0.channel.borrow_mut().set_servers(servers).map_err(dns)?;
+    q.0.channel
+        .borrow_mut()
+        .set_servers(servers)
+        .map_err(|_| invalid_server())?;
     r.0.borrow_mut().servers = Some(servers.to_vec());
     Ok(())
 }

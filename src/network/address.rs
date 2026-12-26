@@ -54,6 +54,14 @@ pub fn unixAddress(path: &str) -> io::Result<NativeAddress> {
             "EAFNOSUPPORT: Abstract Unix sockets require Linux",
         ));
     }
+    // Filesystem names require a terminator. Linux abstract names include
+    // the leading NUL in the address length and need no trailing byte.
+    let capacity = if cfg!(target_os = "macos") { 104 } else { 108 };
+    if path.len() + usize::from(!path.starts_with('\0')) > capacity {
+        return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+            libc::ENAMETOOLONG,
+        )));
+    }
     SockAddr::unix(path).map(Into::into)
 }
 pub fn scopeIndex(zone: &str) -> io::Result<u32> {

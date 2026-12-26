@@ -109,11 +109,15 @@ pub fn contextSystem(c: &NativeContext) -> io::Result<()> {
     c.edit(|b| Ok(b.set_default_verify_paths()?))
 }
 pub(crate) fn validate(mut names: &[u8]) -> io::Result<()> {
+    let total = names.len();
     while let Some((&n, tail)) = names.split_first() {
         if n == 0 || tail.len() < n as usize {
             return Err(io::Error::other("ERR_INVALID_ARG_VALUE: Invalid ALPN list"));
         }
         names = &tail[n as usize..];
+    }
+    if total > 65535 {
+        return Err(io::Error::other("ERR_OUT_OF_RANGE: ALPN list"));
     }
     Ok(())
 }
@@ -122,16 +126,39 @@ pub fn contextAlpn(c: &NativeContext, names: Vec<u8>) -> io::Result<()> {
     c.0.borrow_mut().names = names;
     Ok(())
 }
+fn context_error(errors: openssl::error::ErrorStack) -> io::Error {
+    for e in errors.errors() {
+        let message = match (e.library_code(), e.reason_code()) {
+            (20, 185) => "ERR_SSL_NO_CIPHER_MATCH: No cipher match",
+            (11, 116) => "ERR_OSSL_X509_KEY_VALUES_MISMATCH: Key values mismatch",
+            (9, 108) => "ERR_OSSL_PEM_NO_START_LINE: Invalid PEM text",
+            _ => continue,
+        };
+        return io::Error::other(message);
+    }
+    io::Error::other(format!("ERR_TLS_CONTEXT: {errors}"))
+}
+fn check_passphrase(pass: &str) -> io::Result<()> {
+    if pass.contains('\0') {
+        return Err(io::Error::other("ERR_INVALID_ARG_VALUE: NUL in passphrase"));
+    }
+    Ok(())
+}
 pub fn contextCertificates(c: &NativeContext, text: &str, authority: bool) -> io::Result<()> {
     let server = c.0.borrow().policy.server;
     let mut digest = c.0.borrow().session_id.clone();
     c.edit(|b| {
-        let mut certs = X509::stack_from_pem(text.as_bytes())?.into_iter();
+        let mut certs = X509::stack_from_pem(text.as_bytes())
+            .map_err(context_error)?
+            .into_iter();
         if certs.len() == 0 {
-            return Err(io::Error::other("ERR_TLS_CERTIFICATE: PEM read failed"));
+            return Err(io::Error::other(
+                "ERR_OSSL_PEM_NO_START_LINE: Invalid certificate",
+            ));
         }
         if !authority {
-            b.set_certificate(&certs.next().unwrap())?
+            b.set_certificate(&certs.next().unwrap())
+                .map_err(context_error)?
         }
         for cert in certs {
             if authority {
@@ -150,28 +177,28 @@ pub fn contextCertificates(c: &NativeContext, text: &str, authority: bool) -> io
     Ok(())
 }
 pub fn contextKey(c: &NativeContext, text: &str, pass: &str) -> io::Result<()> {
+    check_passphrase(pass)?;
     // Always supply a password so OpenSSL never opens an interactive prompt.
     let key = PKey::private_key_from_pem_callback(text.as_bytes(), |buf| {
         let n = pass.len().min(buf.len());
         buf[..n].copy_from_slice(&pass.as_bytes()[..n]);
         Ok(n)
-    })?;
+    })
+    .map_err(context_error)?;
     c.edit(|b| {
-        b.set_private_key(&key)?;
+        b.set_private_key(&key).map_err(context_error)?;
         Ok(())
     })
 }
 pub fn contextPfx(c: &NativeContext, data: &[u8], pass: &str) -> io::Result<()> {
-    if pass.contains('\0') {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    check_passphrase(pass)?;
     let p = Pkcs12::from_der(data)?.parse2(pass)?;
     c.edit(|b| {
         if let Some(cert) = p.cert {
-            b.set_certificate(&cert)?;
+            b.set_certificate(&cert).map_err(context_error)?;
         }
         if let Some(key) = p.pkey {
-            b.set_private_key(&key)?;
+            b.set_private_key(&key).map_err(context_error)?;
         }
         if let Some(chain) = p.ca {
             for cert in chain {
@@ -199,19 +226,19 @@ pub fn contextAlgorithms(
     let only13 = !suites.is_empty() && ciphers.is_empty();
     c.edit(|b| {
         if !suites.is_empty() {
-            b.set_ciphersuites(suites)?;
+            b.set_ciphersuites(suites).map_err(context_error)?;
         }
         if only13 {
             b.set_min_proto_version(Some(SslVersion::TLS1_3))?;
         }
         if !ciphers.is_empty() {
-            b.set_cipher_list(ciphers)?;
+            b.set_cipher_list(ciphers).map_err(context_error)?;
         }
         if !sigs.is_empty() {
-            b.set_sigalgs_list(sigs)?;
+            b.set_sigalgs_list(sigs).map_err(context_error)?;
         }
         if !groups.is_empty() && groups != "auto" {
-            b.set_groups_list(groups)?;
+            b.set_groups_list(groups).map_err(context_error)?;
         }
         Ok(())
     })?;
