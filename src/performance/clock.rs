@@ -11,6 +11,7 @@ struct Entry {
     kind: String,
     start: f64,
     duration: f64,
+    detail: Option<String>,
 }
 type Callback = Box<dyn FnMut() -> Result<(), Failure>>;
 #[derive(Default)]
@@ -151,12 +152,13 @@ pub fn nativeTake(observer: &NativeObserver) -> NativeEntries {
     ))))
 }
 /// tsonic:loop
-pub fn nativeRecord(name: &str, kind: &str, start: f64, duration: f64, _detail: Option<String>) {
+pub fn nativeRecord(name: &str, kind: &str, start: f64, duration: f64, detail: Option<String>) {
     let e = Entry {
         name: name.into(),
         kind: kind.into(),
         start,
         duration,
+        detail,
     };
     ACTIVE.with_borrow(|a| {
         for o in a {
@@ -183,6 +185,9 @@ fn field<T>(source: &NativeEntries, index: u32, get: impl FnOnce(&Entry) -> T) -
         .get(index as usize)
         .map(get)
         .ok_or_else(|| io::Error::other(format!("ERR_OUT_OF_RANGE: no entry {index}")))
+}
+pub fn nativeDetail(source: &NativeEntries, index: u32) -> io::Result<Option<String>> {
+    field(source, index, |e| e.detail.clone())
 }
 pub fn nativeName(source: &NativeEntries, index: u32) -> io::Result<String> {
     field(source, index, |e| e.name.clone())
