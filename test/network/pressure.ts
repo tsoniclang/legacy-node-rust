@@ -66,7 +66,7 @@ async function shortage(): Task<void> {
     while (failures.value.load() === 0) await wait(1);
     for (const file of files) file.closeSync();
     const result = await first.readText();
-    if (result !== "ok" && !(platform() === "darwin" && result === null)) throw new Error("lost client");
+    if (result === null ? platform() !== "darwin" : result !== "ok") throw new Error("lost client");
     first.close();
     await request(address.port);
     if (failures.value.load() !== 1) throw new Error("accept did not back off");
