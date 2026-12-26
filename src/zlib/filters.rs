@@ -13,8 +13,48 @@ pub(super) enum Engine {
     Br(Box<BrotliEncoderStateStruct<Alloc>>),
     Unbr(Box<BrotliState<Alloc, Alloc, Alloc>>, usize, bool),
     Zstd(CCtx<'static>),
-    Unzstd(DCtx<'static>, bool),
+    Unzstd(DCtx<'static>, Frame),
 }
+// Zstd permits another frame after an end marker. Once non-frame
+// trailing data starts, ignore the tail, including any later chunks.
+pub(super) enum Frame {
+    Reading,
+    Next([u8; 4], usize),
+    Tail,
+}
+
+impl Frame {
+    fn start(&mut self, z: &mut DCtx<'_>, input: &mut InBuffer<'_>, out: &mut [u8]) -> Result<bool> {
+        use zstd_safe::zstd_sys::{ZSTD_MAGICNUMBER, ZSTD_MAGIC_SKIPPABLE_MASK, ZSTD_MAGIC_SKIPPABLE_START};
+        let (prefix, len) = match self {
+            Frame::Reading => return Ok(true),
+            Frame::Tail => return Ok(false),
+            Frame::Next(prefix, len) => (prefix, len),
+        };
+        let take = (4 - *len).min(input.src.len() - input.pos);
+        prefix[*len..*len + take].copy_from_slice(&input.src[input.pos..input.pos + take]);
+        *len += take;
+        input.pos += take;
+        if *len != 4 {
+            return Ok(false);
+        }
+        let magic = u32::from_le_bytes(*prefix);
+        if magic != ZSTD_MAGICNUMBER && magic & ZSTD_MAGIC_SKIPPABLE_MASK != ZSTD_MAGIC_SKIPPABLE_START {
+            *self = Frame::Tail;
+            return Ok(false);
+        }
+        // No complete frame fits in four bytes. Feed the saved magic first,
+        // leaving the rest of this chunk in the caller's buffer.
+        let mut header = InBuffer::around(prefix);
+        z.decompress_stream(&mut OutBuffer::around(out), &mut header).map_err(zerror)?;
+        if header.pos != 4 {
+            return Err(Error::other("Zstd frame header was not consumed"));
+        }
+        *self = Frame::Reading;
+        Ok(true)
+    }
+}
+
 fn zerror(code: usize) -> Error {
     Error::other(zstd_safe::get_error_name(code))
 }
@@ -56,7 +96,7 @@ impl Engine {
             }
             "zstdDecompress" => Self::Unzstd(
                 DCtx::try_create().ok_or_else(|| Error::other("Cannot allocate Zstd decoder"))?,
-                false,
+                Frame::Reading,
             ),
             _ => Self::Z(Deflate::open(o, d)?),
         })
@@ -125,6 +165,13 @@ impl Engine {
             src: data,
             pos: c.offset,
         };
+        if let Self::Unzstd(z, frame) = self
+            && !frame.start(z, &mut input, out)?
+        {
+            c.offset = data.len();
+            c.done = true;
+            return Ok(0);
+        }
         let length = out.len();
         let mut output = OutBuffer::around(out);
         match self {
@@ -139,17 +186,13 @@ impl Engine {
                     .map_err(zerror)?;
                 c.done = input.pos == data.len() && (!c.finish || left == 0)
             }
-            Self::Unzstd(z, boundary) => {
-                if *boundary && input.pos == data.len() {
-                    c.done = true;
-                    return Ok(0);
+            Self::Unzstd(z, frame) => {
+                let boundary = z.decompress_stream(&mut output, &mut input).map_err(zerror)? == 0;
+                if boundary {
+                    *frame = Frame::Next([0; 4], 0);
                 }
-                *boundary = z
-                    .decompress_stream(&mut output, &mut input)
-                    .map_err(zerror)?
-                    == 0;
                 if input.pos == data.len() {
-                    c.done = *boundary || (!c.finish && output.pos() < length);
+                    c.done = boundary || (!c.finish && output.pos() < length);
                     if !c.done && output.pos() < length {
                         return Err(Error::other("Z_BUF_ERROR: unexpected end of file"));
                     }
