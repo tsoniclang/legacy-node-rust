@@ -57,6 +57,10 @@ For a source checkout run `npm run prepare:http2` before building that feature.
 Install Rust 1.98.1 and a C toolchain. On Ubuntu 24.04 use `build-essential`.
 On Apple silicon use the Xcode Command Line Tools.
 
+On macOS, `accept` can close the queued connection on descriptor exhaustion,
+but the listener reports `EMFILE`, backs off and accepts new connections
+when descriptors become available.
+
 Cargo enables no optional features by default. DNS uses `socket2` and the
 `c-ares` crate, which builds its bundled C library with CMake. Datagram
 sockets use `socket2` alone. The net, TLS and HTTP features share the

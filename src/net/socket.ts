@@ -248,7 +248,7 @@ function finish(owner: Weak<Endpoint>, wire: Shared<Wire>): void {
 }
 
 async function read(
-    owner: owned<Weak<Endpoint>>, wire: owned<Shared<Wire>>
+    owner: owned<Weak<Endpoint>>, wire: owned<Shared<Wire>>, endOnClose: boolean
 ): Task<uint8[] | null> {
     if (wire.value.reading.load()) throw new Error(busyReadMessage());
     if (wire.value.eof.load()) return null;
@@ -258,7 +258,10 @@ async function read(
         while (wire.value.paused.load() && !wire.value.destroyed.load()) await wire.value.changed.next();
         const data = await wire.value.connection.read(65536);
         while (wire.value.paused.load() && !wire.value.destroyed.load()) await wire.value.changed.next();
-        if (wire.value.destroyed.load()) throw new Error(prematureCloseMessage());
+        if (wire.value.destroyed.load()) {
+            if (endOnClose) return null;
+            throw new Error(prematureCloseMessage());
+        }
         if (data === null) {
             wire.value.eof.store(true);
             if (!wire.value.ended.load() && !wire.value.halfOpen) {
@@ -270,7 +273,10 @@ async function read(
         } else touch(owner, wire, false);
         return move(data);
     } catch (error) {
-        if (wire.value.destroyed.load()) throw new Error(prematureCloseMessage());
+        if (wire.value.destroyed.load()) {
+            if (endOnClose) return null;
+            throw new Error(prematureCloseMessage());
+        }
         fail(owner, wire, error);
         throw move(error);
     } finally {
@@ -280,7 +286,7 @@ async function read(
 
 async function readText(owner: owned<Weak<Endpoint>>, wire: owned<Shared<Wire>>): Task<string | null> {
     while (true) {
-        const bytes = await read(copy(owner), copy(wire));
+        const bytes = await read(copy(owner), copy(wire), false);
         if (bytes === null) {
             const text = wire.value.tail();
             return text.isEmpty ? null : text;
@@ -350,7 +356,11 @@ export class SocketHandle implements Copyable {
         await dial(this.endpoint.weak(), new Destination(path), null, reconnect);
     }
 
-    read(): Task<uint8[] | null> { return read(this.endpoint.weak(), this.wire()); }
+    read(): Task<uint8[] | null> { return read(this.endpoint.weak(), this.wire(), false); }
+
+    // A protocol pump owns the transport. Its local close ends a pending
+    // read even if the pump itself is released before it can resume.
+    readUntilClosed(): Task<uint8[] | null> { return read(this.endpoint.weak(), this.wire(), true); }
     readText(): Task<string | null> { return readText(this.endpoint.weak(), this.wire()); }
     send(data: owned<uint8[] | null>, end: boolean): Task<void> {
         return send(this.endpoint.weak(), this.wire(), move(data), end);

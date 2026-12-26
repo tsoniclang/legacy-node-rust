@@ -32,7 +32,8 @@ function fail(owner: SessionPlatform, error: Error): void {
 async function receive(owner: owned<SessionPlatform>): Task<void> {
     try {
         while (!owner.value.closed.load()) {
-            const bytes = await owner.value.socket.read();
+            const bytes = await owner.value.socket.readUntilClosed();
+            if (owner.value.closed.load()) return;
             if (bytes === null) {
                 if (!owner.value.ready.load() || !owner.value.idle()) throw new Error(prematureCloseMessage());
                 destroySession(owner);

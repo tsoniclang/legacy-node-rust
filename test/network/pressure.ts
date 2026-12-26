@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { connect, createServer, Socket } from "node:net";
-import { env, stdout } from "node:process";
+import { env, platform, stdout } from "node:process";
 import { FileHandle, openSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 
@@ -65,7 +65,8 @@ async function shortage(): Task<void> {
     const first = await connect(address.port, "127.0.0.1");
     while (failures.value.load() === 0) await wait(1);
     for (const file of files) file.closeSync();
-    if (((await first.readText()) ?? "") !== "ok") throw new Error("lost client");
+    const result = await first.readText();
+    if (result !== "ok" && !(platform() === "darwin" && result === null)) throw new Error("lost client");
     first.close();
     await request(address.port);
     if (failures.value.load() !== 1) throw new Error("accept did not back off");
