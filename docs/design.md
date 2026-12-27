@@ -149,6 +149,9 @@ pin against its exact revision, independently of the current checkout.
 | `src/url/host.rs` | Convert host labels between ASCII and Unicode. |
 | `src/url/params.rs` | Maintain URL fields and the attached parameter sequence. |
 | `src/util/decoder.rs` | Preserve state while decoding legacy encodings. |
+| `src/util/labels.ts` | Declare the decoder's canonical label lookup. |
+| `src/util/labels.rules.json` | Describe the fallible lookup on the program thread. |
+| `src/util/labels.rs` | Resolve legacy labels with encoding_rs and test the two additional encodings and rejected labels. |
 | `src/worker_threads/frames.rs` | Frame messages and track descriptor positions in buffered data. |
 | `src/worker_threads/native.rs` | Create ports, expose parent data and register broadcast channels. |
 | `src/zlib/deflate.rs` | Own the zlib state for deflate, inflate and dictionaries. |
@@ -231,6 +234,11 @@ only. On Linux prefer MemAvailable and fall back to sysinfo.
 
 ### Values and files
 
+Keep the four portable encodings in text. For older encodings the same
+encoding_rs registry that supplies the Rust decoder resolves the label.
+Exclude the replacement decoder. Return the standard lower-case name,
+including `iso-8859-16` and `x-user-defined`. A rejected label keeps its
+original text in double quotes in `ERR_ENCODING_NOT_SUPPORTED`.
 Preserve partial input between decoder calls. Use the portable URL parser
 and nontransitional UTS 46 without DNS length checks. URL assignment
 updates the existing parameter handle and clears its changed flag.
