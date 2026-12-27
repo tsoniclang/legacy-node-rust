@@ -54,6 +54,7 @@
 #[cfg(feature = "zlib")] #[path = "zlib/native.rs"] pub mod zlib_native;
 #[cfg(feature = "readline")] #[path = "readline/platform.rs"] pub mod readline_platform;
 #[cfg(feature = "util")] #[path = "util/decoder.rs"] pub mod util_decoder;
+#[cfg(feature = "util")] #[path = "util/labels.rs"] pub mod util_labels;
 #[path = "performance/clock.rs"] pub mod performance_clock;
 #[path = "perf_hooks/samples.rs"] pub mod perf_hooks_samples;
 #[path = "child_process/system.rs"] pub mod child_process_system;

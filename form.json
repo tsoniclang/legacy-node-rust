@@ -250,7 +250,6 @@
             "src/util/env.ts",
             "src/util/format.ts",
             "src/util/inspect.ts",
-            "src/util/labels.ts",
             "src/util/numbers.ts",
             "src/util/options.ts",
             "src/util/platform.ts",
