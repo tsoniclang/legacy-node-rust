@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const root = new URL("../", import.meta.url);
+const root = new URL("../../", import.meta.url);
 const bytes = file => readFileSync(new URL(file, root));
 const pins = JSON.parse(bytes("form.json"));
 const globals = fileURLToPath(new URL("../globals-rust/", root));

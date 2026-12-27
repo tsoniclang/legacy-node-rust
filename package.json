@@ -17,6 +17,6 @@
   "scripts": {
     "prepare:http2": "node native/prepare.mjs",
     "prepack": "npm run prepare:http2",
-    "check:structure": "node test/structure.mjs"
+    "check:structure": "node test/architecture/structure.mjs"
   }
 }
