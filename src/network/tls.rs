@@ -27,15 +27,16 @@ fn extension(ssl: &SslRef, kind: u32) -> Result<Vec<u8>, ErrorStack> {
     let mut ptr = std::ptr::null();
     let mut len = 0;
     // Inside the ClientHello callback OpenSSL owns the extension for this call.
-    let bytes = unsafe {
-        if openssl_sys::SSL_client_hello_get0_ext(ssl.as_ptr(), kind, &mut ptr, &mut len) != 1 {
-            return Ok(vec![]);
-        }
-        if len < 2 || len > 65535 {
-            return Err(ErrorStack::get());
-        }
-        std::slice::from_raw_parts(ptr, len)
-    };
+
+    if unsafe { openssl_sys::SSL_client_hello_get0_ext(ssl.as_ptr(), kind, &mut ptr, &mut len) }
+        != 1
+    {
+        return Ok(vec![]);
+    }
+    if ptr.is_null() || !(2..=65535).contains(&len) {
+        return Err(ErrorStack::get());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     if u16::from_be_bytes([bytes[0], bytes[1]]) as usize != len - 2 {
         return Err(ErrorStack::get());
     }
@@ -221,21 +222,21 @@ impl Session {
             return false;
         };
         // The certificate and identity are live throughout each synchronous OpenSSL check.
-        unsafe {
-            if self.numeric {
-                let Ok(name) = std::ffi::CString::new(self.identity.as_str()) else {
-                    return false;
-                };
-                openssl_sys::X509_check_ip_asc(cert.as_ptr(), name.as_ptr(), 0) == 1
-            } else {
+        if self.numeric {
+            let Ok(name) = std::ffi::CString::new(self.identity.as_str()) else {
+                return false;
+            };
+            (unsafe { openssl_sys::X509_check_ip_asc(cert.as_ptr(), name.as_ptr(), 0) }) == 1
+        } else {
+            (unsafe {
                 openssl_sys::X509_check_host(
                     cert.as_ptr(),
                     self.identity.as_ptr().cast(),
                     self.identity.len(),
                     0,
                     std::ptr::null_mut(),
-                ) == 1
-            }
+                )
+            }) == 1
         }
     }
 }

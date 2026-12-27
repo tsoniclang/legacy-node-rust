@@ -57,32 +57,24 @@ impl Bound {
             ino: 0,
         })
     }
-    fn info(&self) -> io::Result<libc::stat> {
-        let mut stat = std::mem::MaybeUninit::uninit();
-        // The live directory anchors the name across chdir. Never follow a replacement symlink.
-        unsafe {
-            if libc::fstatat(
-                self.dir.as_raw_fd(),
-                self.name.as_ptr(),
-                stat.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            ) < 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(stat.assume_init())
-        }
+    fn info(&self) -> io::Result<rustix::fs::Stat> {
+        Ok(rustix::fs::statat(
+            &self.dir,
+            self.name.as_c_str(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )?)
     }
     fn remove(&self) {
         if let Ok(m) = self.info()
-            && m.st_mode & libc::S_IFMT == libc::S_IFSOCK
+            && rustix::fs::FileType::from_raw_mode(m.st_mode) == rustix::fs::FileType::Socket
             && m.st_dev == self.dev
             && m.st_ino == self.ino
         {
-            // Same directory and terminated leaf as the verified stat above.
-            unsafe {
-                libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0);
-            }
+            let _ = rustix::fs::unlinkat(
+                &self.dir,
+                self.name.as_c_str(),
+                rustix::fs::AtFlags::empty(),
+            );
         }
     }
 }
@@ -224,27 +216,26 @@ pub fn socketConnected(s: &NativeSocket) -> io::Result<()> {
 }
 pub fn socketDisconnect(s: &NativeSocket) -> io::Result<()> {
     s.with(|fd| {
-        // A zeroed sockaddr with AF_UNSPEC disconnects a UDP peer. The kernel copies it during connect.
-        unsafe {
-            let a: libc::sockaddr = std::mem::zeroed();
+        // AF_UNSPEC disconnects UDP. Darwin reads the length field.
+        let a = libc::sockaddr {
+            sa_family: libc::AF_UNSPEC as _,
+            sa_data: [0; 14],
             #[cfg(target_os = "macos")]
-            let a = libc::sockaddr {
-                sa_len: size_of_val(&a) as u8,
-                ..a
-            };
-            if libc::connect(fd.as_raw_fd(), &a, size_of_val(&a) as _) < 0 {
-                let e = io::Error::last_os_error();
-                // Darwin can disconnect and still report a family error.
-                #[cfg(target_os = "macos")]
-                if matches!(e.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EINVAL))
-                    && fd
-                        .peer_addr()
-                        .is_err_and(|p| p.raw_os_error() == Some(libc::ENOTCONN))
-                {
-                    return Ok(());
-                }
-                return Err(e);
+            sa_len: size_of::<libc::sockaddr>() as _,
+        };
+        // connect copies one complete address from the borrowed socket call.
+        if unsafe { libc::connect(fd.as_raw_fd(), &a, size_of_val(&a) as _) } < 0 {
+            let e = io::Error::last_os_error();
+            // Darwin can disconnect and still report a family error.
+            #[cfg(target_os = "macos")]
+            if matches!(e.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EINVAL))
+                && fd
+                    .peer_addr()
+                    .is_err_and(|p| p.raw_os_error() == Some(libc::ENOTCONN))
+            {
+                return Ok(());
             }
+            return Err(e);
         }
         Ok(())
     })
@@ -386,11 +377,7 @@ pub fn socketTTL(s: &NativeSocket, ttl: u32, multi: bool) -> io::Result<()> {
         (6, true) => fd.set_multicast_hops_v6(ttl),
         (6, false) => fd.set_unicast_hops_v6(ttl),
         #[cfg(target_os = "macos")]
-        (_, true) => multicast_byte(
-            fd,
-            libc::IP_MULTICAST_TTL,
-            ttl as u8,
-        ),
+        (_, true) => multicast_byte(fd, libc::IP_MULTICAST_TTL, ttl as u8),
         #[cfg(not(target_os = "macos"))]
         (_, true) => fd.set_multicast_ttl_v4(ttl),
         _ => fd.set_ttl_v4(ttl),
@@ -477,6 +464,9 @@ pub fn socketReceive(s: &NativeSocket) -> io::Result<Option<NativePacket>> {
     let Some((n, a)) = s.with(|fd| attempt(|| fd.recv_from(buf.spare_capacity_mut())))? else {
         return Ok(None);
     };
+    if n > buf.capacity() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     // recv_from initializes the reported prefix of the spare capacity.
     unsafe { buf.set_len(n) }
     Ok(Some(NativePacket(Rc::new((a.into(), buf)))))

@@ -3,7 +3,7 @@ use std::{
     ffi::{CString, OsStr},
     fs, io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
@@ -27,14 +27,8 @@ impl Watch {
     }
     pub fn open(path: &str, basename: &str, recursive: bool) -> io::Result<Self> {
         let dir = fs::metadata(path)?.is_dir();
-        // SAFETY: init returns a new descriptor, exclusively transferred to OwnedFd on success.
-        let descriptor = unsafe {
-            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            OwnedFd::from_raw_fd(fd)
-        };
+        use rustix::fs::inotify::{CreateFlags, init};
+        let descriptor = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?;
         let mut w = Self {
             descriptor,
             root: path.into(),
@@ -66,15 +60,21 @@ impl Watch {
                 } else {
                     0
                 };
-            // SAFETY: descriptor is live and name is a terminated path.
-            let id = unsafe { libc::inotify_add_watch(self.fd(), name.as_ptr(), flags) };
-            if id < 0 {
-                let e = io::Error::last_os_error();
-                if child && gone(&e) {
-                    continue;
+            use rustix::fs::inotify::{WatchFlags, add_watch};
+            let id = match add_watch(
+                &self.descriptor,
+                name.as_c_str(),
+                WatchFlags::from_bits_retain(flags),
+            ) {
+                Ok(id) => id,
+                Err(code) => {
+                    let e = io::Error::from(code);
+                    if child && gone(&e) {
+                        continue;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
+            };
             if self.paths.insert(id, relative.clone()).is_some() || !self.recursive {
                 continue;
             }
@@ -100,23 +100,15 @@ impl Watch {
     }
     fn fill(&mut self) -> io::Result<bool> {
         loop {
-            // SAFETY: this exclusive buffer has exactly the supplied capacity.
-            let n = unsafe {
-                libc::read(
-                    self.fd(),
-                    self.buffer.as_mut_ptr().cast(),
-                    self.buffer.len(),
-                )
+            let e = match rustix::io::read(&self.descriptor, &mut self.buffer[..]) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    self.at = 0;
+                    self.end = n;
+                    return Ok(true);
+                }
+                Err(code) => io::Error::from(code),
             };
-            if n > 0 {
-                self.at = 0;
-                self.end = n as usize;
-                return Ok(true);
-            }
-            if n == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            let e = io::Error::last_os_error();
             match e.kind() {
                 io::ErrorKind::WouldBlock => return Ok(false),
                 io::ErrorKind::Interrupted => continue,
@@ -125,15 +117,12 @@ impl Watch {
         }
     }
     fn remove(&mut self, path: &Path) {
-        let fd = self.fd();
+        let fd = &self.descriptor;
         self.paths.retain(|&id, p| {
             if !p.starts_with(path) {
                 return true;
             }
-            // SAFETY: removing a watch only uses integer identifiers.
-            unsafe {
-                libc::inotify_rm_watch(fd, id);
-            }
+            let _ = rustix::fs::inotify::remove_watch(fd, id);
             false
         })
     }
@@ -143,10 +132,16 @@ impl Watch {
                 return Ok(None);
             }
             let b = &self.buffer[self.at..self.end];
+            if b.len() < 16 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             let word = |i: usize| u32::from_ne_bytes(b[i..i + 4].try_into().unwrap());
             let id = word(0) as i32;
             let mask = word(4);
             let n = word(12) as usize;
+            if n > b.len() - 16 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             self.at += 16 + n;
             if mask & libc::IN_Q_OVERFLOW != 0 {
                 return Err(io::Error::other(

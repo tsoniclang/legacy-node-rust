@@ -148,11 +148,9 @@ pub fn pair(kind: &str, n: Option<u32>, curve: Option<String>) -> R<Pair> {
                 curve.ok_or_else(|| err("ERR_INVALID_ARG_TYPE: Expected a named curve"))?,
             )?;
             // OpenSSL reads the terminated curve label only during lookup.
-            let id = unsafe {
-                match EC_curve_nist2nid(name.as_ptr()) {
-                    0 => OBJ_txt2nid(name.as_ptr()),
-                    id => id,
-                }
+            let id = match unsafe { EC_curve_nist2nid(name.as_ptr()) } {
+                0 => unsafe { OBJ_txt2nid(name.as_ptr()) },
+                id => id,
             };
             let g = EcGroup::from_curve_name(Nid::from_raw(id))?;
             PKey::from_ec_key(EcKey::generate(&g)?)?

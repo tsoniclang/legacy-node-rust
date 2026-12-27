@@ -249,6 +249,8 @@ pub fn deliver(port: &Adoption, data: Vec<u8>, error: Option<String>) {
     drop(s);
     notify(port)
 }
+// A standard descriptor can be closed. Do not construct a BorrowedFd
+// for an unverified integer. poll must also report invalid descriptors.
 fn ready(fd: i32, events: i16) -> io::Result<bool> {
     let mut p = libc::pollfd {
         fd,

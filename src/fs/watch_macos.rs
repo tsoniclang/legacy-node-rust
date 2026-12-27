@@ -4,16 +4,17 @@ use std::{
     fs::{File, OpenOptions},
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, OwnedFd},
         unix::{fs::OpenOptionsExt, net::UnixDatagram},
     },
     path::{Path, PathBuf},
-    ptr::{null, null_mut},
+    ptr::{NonNull, null, null_mut},
     sync::Mutex,
 };
 
 type Object = *mut c_void;
-type Callback = extern "C" fn(Object, Object, usize, *const *const c_char, *const u32, *const u64);
+type Callback =
+    unsafe extern "C" fn(Object, Object, usize, *const *const c_char, *const u32, *const u64);
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFTypeArrayCallBacks: u8;
@@ -54,7 +55,8 @@ struct Inbox {
     events: Mutex<VecDeque<(PathBuf, u32)>>,
 }
 extern "C" fn barrier(_: Object) {}
-extern "C" fn receive(
+// FSEvents supplies n live paths and flags and the inbox of this stream.
+unsafe extern "C" fn receive(
     _: Object,
     context: Object,
     n: usize,
@@ -63,42 +65,87 @@ extern "C" fn receive(
     _: *const u64,
 ) {
     // SAFETY: the dispatch queue drains before the boxed inbox is freed. FileEvents without UseCFTypes returns n C strings.
-    unsafe {
-        let inbox = &*context.cast::<Inbox>();
+    if paths.is_null() || flags.is_null() || n > isize::MAX as usize / size_of::<Object>() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(|| {
+        let Some(inbox) = (unsafe { context.cast::<Inbox>().as_ref() }) else {
+            return;
+        };
+        let paths = unsafe { std::slice::from_raw_parts(paths, n) };
+        let flags = unsafe { std::slice::from_raw_parts(flags, n) };
         let mut events = inbox.events.lock().unwrap_or_else(|e| e.into_inner());
-        for i in 0..n {
-            let path = CStr::from_ptr(*paths.add(i)).to_string_lossy().into_owned();
-            events.push_back((path.into(), *flags.add(i)));
+        for (&p, &flag) in paths.iter().zip(flags) {
+            if !p.is_null() {
+                let path = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+                events.push_back((path.into(), flag));
+            }
         }
         let _ = inbox.tx.send(&[1]);
+    });
+}
+struct Cf(NonNull<c_void>);
+impl Drop for Cf {
+    fn drop(&mut self) {
+        // Each successful Create gives us one Core Foundation retain.
+        unsafe { CFRelease(self.0.as_ptr()) }
+    }
+}
+fn watch_paths(path: &[u8]) -> io::Result<Cf> {
+    // CF copies these UTF-8 bytes and retains its string in the array.
+    let raw = unsafe {
+        CFStringCreateWithBytes(
+            null_mut(),
+            path.as_ptr(),
+            path.len() as isize,
+            0x08000100,
+            0,
+        )
+    };
+    let name = Cf(NonNull::new(raw).ok_or_else(|| io::Error::other("EINVAL: Invalid watch path"))?);
+    let a = unsafe {
+        CFArrayCreate(
+            null_mut(),
+            &name.0.as_ptr(),
+            1,
+            &raw const kCFTypeArrayCallBacks,
+        )
+    };
+    NonNull::new(a)
+        .map(Cf)
+        .ok_or_else(|| io::Error::other("ENOMEM: Cannot allocate watch paths"))
+}
+struct Stream {
+    raw: NonNull<c_void>,
+    started: bool,
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Only started streams need Stop. Invalidate before dropping the queue.
+        let p = self.raw.as_ptr();
+        if self.started {
+            unsafe { FSEventStreamStop(p) }
+        }
+        unsafe { FSEventStreamInvalidate(p) };
+        unsafe { FSEventStreamRelease(p) };
+    }
+}
+struct Queue(NonNull<c_void>);
+impl Drop for Queue {
+    fn drop(&mut self) {
+        // Drain callbacks on this serial queue before the inbox is freed.
+        unsafe { dispatch_sync_f(self.0.as_ptr(), null_mut(), barrier) };
+        unsafe { dispatch_release(self.0.as_ptr()) };
     }
 }
 struct Folder {
-    stream: Object,
-    queue: Object,
+    // Rust drops fields in order, including after a failed start.
+    _stream: Stream,
+    _queue: Queue,
     inbox: Box<Inbox>,
     rx: UnixDatagram,
     root: PathBuf,
     recursive: bool,
-    started: bool,
-}
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // SAFETY: only initialized resources are released. The barrier waits for callbacks still using inbox.
-        unsafe {
-            if !self.stream.is_null() {
-                if self.started {
-                    FSEventStreamStop(self.stream)
-                }
-                FSEventStreamInvalidate(self.stream);
-                FSEventStreamRelease(self.stream);
-            }
-            if !self.queue.is_null() {
-                dispatch_sync_f(self.queue, null_mut(), barrier);
-                dispatch_release(self.queue)
-            }
-        }
-    }
 }
 impl Folder {
     fn open(root: PathBuf, recursive: bool) -> io::Result<Self> {
@@ -109,63 +156,44 @@ impl Folder {
             tx,
             events: Mutex::default(),
         });
-        let mut f = Self {
-            stream: null_mut(),
-            queue: null_mut(),
+        let paths = watch_paths(root.as_os_str().as_encoded_bytes())?;
+        // FSEvents copies the five context fields and borrows the stable boxed inbox.
+        let mut context = [0, std::ptr::from_ref(&*inbox) as usize, 0, 0, 0];
+        let raw = unsafe {
+            FSEventStreamCreate(
+                null_mut(),
+                receive,
+                context.as_mut_ptr(),
+                paths.0.as_ptr(),
+                u64::MAX,
+                0.01,
+                0x16,
+            )
+        };
+        let stream = Stream {
+            raw: NonNull::new(raw)
+                .ok_or_else(|| io::Error::other("EIO: Cannot create FSEvents stream"))?,
+            started: false,
+        };
+        // The default queue is serial. Folder owns both handles before callbacks can start.
+        let q = unsafe { dispatch_queue_create(c"node-rust.watch".as_ptr(), null_mut()) };
+        let queue = Queue(
+            NonNull::new(q).ok_or_else(|| io::Error::other("ENOMEM: Cannot create watch queue"))?,
+        );
+        let mut folder = Self {
+            _stream: stream,
+            _queue: queue,
             inbox,
             rx,
             root,
             recursive,
-            started: false,
         };
-        f.start()?;
-        Ok(f)
-    }
-
-    fn start(&mut self) -> io::Result<()> {
-        let path = self.root.as_os_str().as_encoded_bytes();
-        // SAFETY: CF copies path and retains its string in the array. FSEvents copies the five context fields and borrows the stable boxed inbox.
-        unsafe {
-            let s = CFStringCreateWithBytes(
-                null_mut(),
-                path.as_ptr(),
-                path.len() as isize,
-                0x08000100,
-                0,
-            );
-            if s.is_null() {
-                return Err(io::Error::other("EINVAL: Invalid watch path"));
-            }
-            let paths = CFArrayCreate(null_mut(), &s, 1, &raw const kCFTypeArrayCallBacks);
-            CFRelease(s);
-            if paths.is_null() {
-                return Err(io::Error::other("ENOMEM: Cannot allocate watch paths"));
-            }
-            let mut context = [0, std::ptr::from_ref(&*self.inbox) as usize, 0, 0, 0];
-            self.stream = FSEventStreamCreate(
-                null_mut(),
-                receive,
-                context.as_mut_ptr(),
-                paths,
-                u64::MAX,
-                0.01,
-                0x16,
-            );
-            CFRelease(paths);
-            if self.stream.is_null() {
-                return Err(io::Error::other("EIO: Cannot create FSEvents stream"));
-            }
-            self.queue = dispatch_queue_create(c"node-rust.watch".as_ptr(), null_mut());
-            if self.queue.is_null() {
-                return Err(io::Error::other("ENOMEM: Cannot create watch queue"));
-            }
-            FSEventStreamSetDispatchQueue(self.stream, self.queue);
-            if FSEventStreamStart(self.stream) == 0 {
-                return Err(io::Error::other("EIO: Cannot start FSEvents stream"));
-            }
-            self.started = true;
+        unsafe { FSEventStreamSetDispatchQueue(raw, q) };
+        if unsafe { FSEventStreamStart(raw) } == 0 {
+            return Err(io::Error::other("EIO: Cannot start FSEvents stream"));
         }
-        Ok(())
+        folder._stream.started = true;
+        Ok(folder)
     }
     fn next(&self) -> io::Result<Option<(String, u32)>> {
         let mut events = self.inbox.events.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,27 +228,25 @@ impl Single {
             .read(true)
             .custom_flags(libc::O_EVTONLY | libc::O_CLOEXEC)
             .open(path)?;
-        // SAFETY: a new descriptor is owned on success. The single change record lives for the call.
-        unsafe {
-            let q = libc::kqueue();
-            if q < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let queue = OwnedFd::from_raw_fd(q);
-            let mut change: libc::kevent = std::mem::zeroed();
-            change.ident = file.as_raw_fd() as _;
-            change.filter = libc::EVFILT_VNODE;
-            change.flags = libc::EV_ADD | libc::EV_CLEAR;
-            change.fflags = 0x7f;
-            if libc::kevent(q, &change, 1, null_mut(), 0, null()) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self {
-                queue,
-                _file: file,
-                basename: basename.into(),
-            })
+        let queue = rustix::event::kqueue::kqueue()?;
+        let q = queue.as_raw_fd();
+        let change = libc::kevent {
+            ident: file.as_raw_fd() as _,
+            filter: libc::EVFILT_VNODE,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: 0x7f,
+            data: 0,
+            udata: null_mut(),
+        };
+        // One live change record. No result buffer is requested.
+        if unsafe { libc::kevent(q, &change, 1, null_mut(), 0, null()) } < 0 {
+            return Err(io::Error::last_os_error());
         }
+        Ok(Self {
+            queue,
+            _file: file,
+            basename: basename.into(),
+        })
     }
     fn next(&self) -> io::Result<Option<(String, u32)>> {
         let mut event = std::mem::MaybeUninit::uninit();
@@ -229,34 +255,34 @@ impl Single {
             tv_nsec: 0,
         };
         // SAFETY: one event slot, read only after kevent reports delivery.
-        unsafe {
-            let count = libc::kevent(
+        let count = unsafe {
+            libc::kevent(
                 self.queue.as_raw_fd(),
                 null(),
                 0,
                 event.as_mut_ptr(),
                 1,
                 &zero,
-            );
-            if count < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if count == 0 {
-                return Ok(None);
-            }
-            let event = event.assume_init();
-            if event.flags & libc::EV_ERROR != 0 {
-                return Err(io::Error::from_raw_os_error(event.data as i32));
-            }
-            Ok(Some((
-                self.basename.clone(),
-                if event.fflags & 0x61 != 0 {
-                    0x100
-                } else {
-                    0x400
-                },
-            )))
+            )
+        };
+        if count < 0 {
+            return Err(io::Error::last_os_error());
         }
+        if count == 0 {
+            return Ok(None);
+        }
+        let event = unsafe { event.assume_init() };
+        if event.flags & libc::EV_ERROR != 0 {
+            return Err(io::Error::from_raw_os_error(event.data as i32));
+        }
+        Ok(Some((
+            self.basename.clone(),
+            if event.fflags & 0x61 != 0 {
+                0x100
+            } else {
+                0x400
+            },
+        )))
     }
 }
 enum Source {

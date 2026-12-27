@@ -259,6 +259,28 @@ fn descriptor_order_reap_and_pipe_eof() {
         let exit = childReady(&child)?;
         let output = outputReady(&child, 1)?;
         waitStatus(&child).unwrap();
+        // A concurrent fork can retain the writer until exec. Reaping this
+        // child alone does not prove EOF. Leave both original waits unpolled.
+        {
+            use rustix::event::{PollFd, PollFlags, Timespec, poll};
+            let state = child.0.borrow();
+            let pipe = state.pipes[1].as_ref().unwrap();
+            let mut fds = [PollFd::new(pipe, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: 5,
+                tv_nsec: 0,
+            };
+            loop {
+                match poll(&mut fds, Some(&timeout)) {
+                    Err(rustix::io::Errno::INTR) => continue,
+                    ready => {
+                        assert_eq!(ready.unwrap(), 1);
+                        break;
+                    }
+                }
+            }
+            assert!(fds[0].revents().contains(PollFlags::HUP));
+        }
         assert!(readOutput(&child, 1).unwrap());
         drop(exit);
         drop(output);

@@ -6,12 +6,12 @@ fn state() -> std::io::Error {
 fn create(name: &str, key: &[u8], iv: &[u8], enc: bool) -> R<Transform> {
     let label = std::ffi::CString::new(name)?;
     // This lookup returns a static OpenSSL descriptor. Reject null before wrapping.
-    let c = unsafe {
-        let p = openssl_sys::EVP_get_cipherbyname(label.as_ptr());
+    let c = {
+        let p = unsafe { openssl_sys::EVP_get_cipherbyname(label.as_ptr()) };
         if p.is_null() {
             return Err(err(&format!("ERR_CRYPTO_UNKNOWN_CIPHER: {name}")));
         }
-        Cipher::from_ptr(p)
+        unsafe { Cipher::from_ptr(p) }
     };
     if key.len() != c.key_len() {
         return Err(err("ERR_CRYPTO_INVALID_KEYLEN: Invalid key length"));

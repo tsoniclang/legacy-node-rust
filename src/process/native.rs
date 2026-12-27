@@ -52,16 +52,15 @@ pub fn writeDescriptor(fd: i32, text: &str) -> io::Result<()> {
 }
 pub fn terminalSize(fd: i32) -> Option<u32> {
     let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
+    // Callers can probe invalid descriptor numbers. BorrowedFd requires a live descriptor.
     // SAFETY: ioctl initializes a winsize at this address on success.
-    unsafe {
-        if libc::ioctl(fd, libc::TIOCGWINSZ, size.as_mut_ptr()) != 0 {
-            return None;
-        }
-        let w = size.assume_init();
-        Some(u32::from(w.ws_col) | (u32::from(w.ws_row) << 16))
+    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, size.as_mut_ptr()) } != 0 {
+        return None;
     }
+    let w = unsafe { size.assume_init() };
+    Some(u32::from(w.ws_col) | (u32::from(w.ws_row) << 16))
 }
-thread_local! {static RAW:RefCell<Option<libc::termios>>=const{RefCell::new(None)};}
+thread_local! {static RAW:RefCell<Option<rustix::termios::Termios>>=const{RefCell::new(None)};}
 pub fn stdinIsRaw() -> bool {
     RAW.with_borrow(Option::is_some)
 }
@@ -77,22 +76,15 @@ pub fn setStdinRawMode(enabled: bool) -> io::Result<()> {
         .map_err(io::Error::other)?
     }
     RAW.with_borrow_mut(|saved| {
-        // SAFETY: tcgetattr initializes the record before cfmakeraw or tcsetattr reads it.
-        unsafe {
-            let mut value = std::mem::MaybeUninit::uninit();
-            if libc::tcgetattr(0, value.as_mut_ptr()) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let old = value.assume_init();
-            let mut next = saved.unwrap_or(old);
-            if enabled {
-                libc::cfmakeraw(&mut next)
-            }
-            if libc::tcsetattr(0, libc::TCSANOW, &next) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            *saved = enabled.then_some(old);
-            Ok(())
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+        let input = io::stdin();
+        let old = tcgetattr(&input)?;
+        let mut next = saved.as_ref().unwrap_or(&old).clone();
+        if enabled {
+            next.make_raw()
         }
+        tcsetattr(&input, OptionalActions::Now, &next)?;
+        *saved = enabled.then_some(old);
+        Ok(())
     })
 }

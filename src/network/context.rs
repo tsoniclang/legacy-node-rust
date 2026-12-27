@@ -190,28 +190,56 @@ pub fn contextKey(c: &NativeContext, text: &str, pass: &str) -> io::Result<()> {
         Ok(())
     })
 }
-// Use the stream decoder so truncated input has the same ASN.1 diagnostic
-// as a bundle read from a file. The slice decoder assumes a complete object.
+pub(crate) struct Bio<'a>(
+    std::ptr::NonNull<openssl_sys::BIO>,
+    std::marker::PhantomData<&'a [u8]>,
+);
+impl<'a> Bio<'a> {
+    // OpenSSL supports a borrowed read buffer or an owned, growing buffer.
+    pub(crate) fn memory(source: Option<&'a [u8]>) -> io::Result<Self> {
+        let ptr = if let Some(data) = source {
+            let len = i32::try_from(data.len()).map_err(io::Error::other)?;
+            // The BIO borrows exactly these bytes until drop.
+            let raw = unsafe { openssl_sys::BIO_new_mem_buf(data.as_ptr().cast(), len) };
+            std::ptr::NonNull::new(raw)
+                .ok_or_else(|| context_error(openssl::error::ErrorStack::get()))?
+        } else {
+            unsafe extern "C" {
+                safe fn BIO_s_mem() -> *const openssl_sys::BIO_METHOD;
+            }
+            let method = BIO_s_mem();
+            if method.is_null() {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            // BIO_new borrows the static method and transfers one BIO.
+            let raw = unsafe { openssl_sys::BIO_new(method) };
+            std::ptr::NonNull::new(raw).ok_or(io::ErrorKind::OutOfMemory)?
+        };
+        Ok(Self(ptr, std::marker::PhantomData))
+    }
+    pub(crate) fn ptr(&self) -> *mut openssl_sys::BIO {
+        self.0.as_ptr()
+    }
+}
+impl Drop for Bio<'_> {
+    fn drop(&mut self) {
+        // This owner releases the chain once, also on decoding errors.
+        unsafe { openssl_sys::BIO_free_all(self.ptr()) }
+    }
+}
+// The stream decoder preserves the file decoder's error for truncated bundles.
 fn read_bundle(data: &[u8]) -> io::Result<Pkcs12> {
-    use openssl_sys::{BIO, BIO_free_all, BIO_new_mem_buf, PKCS12};
+    use openssl_sys::{BIO, PKCS12};
     unsafe extern "C" {
         fn d2i_PKCS12_bio(input: *mut BIO, out: *mut *mut PKCS12) -> *mut PKCS12;
     }
-    let len = i32::try_from(data.len()).map_err(io::Error::other)?;
-    // SAFETY: the read-only BIO borrows data only for this call. Free it
-    // before returning and give the decoded object's sole ownership to Pkcs12.
-    unsafe {
-        let input = BIO_new_mem_buf(data.as_ptr().cast(), len);
-        if input.is_null() {
-            return Err(context_error(openssl::error::ErrorStack::get()));
-        }
-        let value = d2i_PKCS12_bio(input, std::ptr::null_mut());
-        BIO_free_all(input);
-        if value.is_null() {
-            return Err(context_error(openssl::error::ErrorStack::get()));
-        }
-        Ok(Pkcs12::from_ptr(value))
+    let input = Bio::memory(Some(data))?;
+    // The decoder reads the live BIO and returns the sole owner of a new bundle.
+    let value = unsafe { d2i_PKCS12_bio(input.ptr(), std::ptr::null_mut()) };
+    if value.is_null() {
+        return Err(context_error(openssl::error::ErrorStack::get()));
     }
+    Ok(unsafe { Pkcs12::from_ptr(value) })
 }
 
 pub fn contextPfx(c: &NativeContext, data: &[u8], pass: &str) -> io::Result<()> {
@@ -280,31 +308,31 @@ fn tickets(c: &NativeContext, set: Option<&[u8]>) -> io::Result<Vec<u8>> {
     };
     // OpenSSL's GET/SET_TLSEXT_TICKET_KEYS macros use SSL_CTX_ctrl. Hold the
     // context borrow and an exact-size owned buffer for the synchronous call.
-    unsafe {
-        let size = openssl_sys::SSL_CTX_ctrl(ptr, 58, 0, std::ptr::null_mut());
-        if size <= 0 {
-            return Err(io::Error::other("ERR_TLS_CONTEXT: ticket size"));
+    let size = unsafe { openssl_sys::SSL_CTX_ctrl(ptr, 58, 0, std::ptr::null_mut()) };
+    if size <= 0 {
+        return Err(io::Error::other("ERR_TLS_CONTEXT: ticket size"));
+    }
+    let mut bytes = vec![0; size as usize];
+    if let Some(input) = set {
+        if input.len() != bytes.len() {
+            return Err(io::Error::other(format!(
+                "ERR_INVALID_ARG_VALUE: Expected {size} bytes for ticket keys"
+            )));
         }
-        let mut bytes = vec![0; size as usize];
-        if let Some(input) = set {
-            if input.len() != bytes.len() {
-                return Err(io::Error::other(format!(
-                    "ERR_INVALID_ARG_VALUE: Expected {size} bytes for ticket keys"
-                )));
-            }
-            bytes.copy_from_slice(input);
-        }
-        if openssl_sys::SSL_CTX_ctrl(
+        bytes.copy_from_slice(input);
+    }
+    if unsafe {
+        openssl_sys::SSL_CTX_ctrl(
             ptr,
             if set.is_some() { 59 } else { 58 },
             size,
             bytes.as_mut_ptr().cast(),
-        ) != 1
-        {
-            return Err(io::Error::other("ERR_TLS_CONTEXT: ticket keys"));
-        }
-        Ok(bytes)
+        )
+    } != 1
+    {
+        return Err(io::Error::other("ERR_TLS_CONTEXT: ticket keys"));
     }
+    Ok(bytes)
 }
 pub fn contextTickets(c: &NativeContext) -> io::Result<Vec<u8>> {
     tickets(c, None)

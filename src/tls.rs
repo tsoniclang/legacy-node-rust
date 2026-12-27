@@ -71,29 +71,23 @@ fn alternative(n: &GeneralNameRef) -> io::Result<String> {
         }
     }
     // OpenSSL owns the general name. Copy the printed memory BIO before releasing it.
-    unsafe {
-        let bio = openssl_sys::BIO_new(openssl_sys::BIO_s_mem());
-        if bio.is_null() {
-            return Err(io::ErrorKind::OutOfMemory.into());
-        }
-        let mut data = std::ptr::null_mut();
-        let ok = GENERAL_NAME_print(bio, n.as_ptr());
-        let len = openssl_sys::BIO_get_mem_data(bio, &mut data);
-        let result = if ok == 1 && len > 0 {
-            let text =
-                String::from_utf8_lossy(std::slice::from_raw_parts(data.cast(), len as usize));
-            Ok(if n.ipaddress().is_some() {
-                text.into_owned()
-            } else {
-                quote(&text, true)
-            })
+    let bio = crate::network_context::Bio::memory(None)?;
+    let mut data = std::ptr::null_mut();
+    let ok = unsafe { GENERAL_NAME_print(bio.ptr(), n.as_ptr()) };
+    let len = unsafe { openssl_sys::BIO_get_mem_data(bio.ptr(), &mut data) };
+    if ok == 1 && len > 0 && !data.is_null() {
+        let text = String::from_utf8_lossy(unsafe {
+            std::slice::from_raw_parts(data.cast(), len as usize)
+        });
+        Ok(if n.ipaddress().is_some() {
+            text.into_owned()
         } else {
-            Err(io::Error::other(
-                "ERR_TLS_CERTIFICATE: Invalid alternative name",
-            ))
-        };
-        openssl_sys::BIO_free_all(bio);
-        result
+            quote(&text, true)
+        })
+    } else {
+        Err(io::Error::other(
+            "ERR_TLS_CERTIFICATE: Invalid alternative name",
+        ))
     }
 }
 pub fn peerCertificate(s: &NativeSession) -> io::Result<Option<Vec<String>>> {
@@ -136,13 +130,17 @@ pub fn nativeCiphers() -> io::Result<Vec<String>> {
     let ssl = Ssl::new(&b.build())?;
     let mut out = vec![];
     // OpenSSL returns borrowed, terminated names until the first out-of-range index.
-    unsafe {
+    {
         for i in 0..i32::MAX {
-            let ptr = SSL_get_cipher_list(ssl.as_ptr(), i);
+            let ptr = unsafe { SSL_get_cipher_list(ssl.as_ptr(), i) };
             if ptr.is_null() {
                 break;
             }
-            out.push(CStr::from_ptr(ptr).to_string_lossy().to_ascii_lowercase());
+            out.push(
+                unsafe { CStr::from_ptr(ptr) }
+                    .to_string_lossy()
+                    .to_ascii_lowercase(),
+            );
         }
     }
     out.sort();

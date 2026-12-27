@@ -17,18 +17,16 @@ struct Pipe {
 static PIPE: OnceLock<Pipe> = OnceLock::new();
 static OUT: AtomicI32 = AtomicI32::new(-1);
 thread_local! {static READING: Cell<bool> = const { Cell::new(false) }; static SIGNALS:RefCell<HashMap<i32,(usize,libc::sigaction)>>=RefCell::default();}
+unsafe extern "C" {
+    safe fn sigemptyset(set: &mut libc::sigset_t) -> i32;
+}
 extern "C" fn receive(number: i32) {
     let b = number as u8;
-    // SAFETY: write is async-signal-safe, OUT names the process-lifetime nonblocking socket.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        let errno = libc::__errno_location();
-        #[cfg(target_os = "macos")]
-        let errno = libc::__error();
-        let saved = *errno;
-        libc::write(OUT.load(Ordering::Relaxed), (&b as *const u8).cast(), 1);
-        *errno = saved;
-    }
+    // The process-lifetime socket is nonblocking. Only async-signal-safe
+    // operations run here, and interrupted code retains its errno.
+    let saved = errno::errno();
+    unsafe { libc::write(OUT.load(Ordering::Relaxed), (&b as *const u8).cast(), 1) };
+    errno::set_errno(saved);
 }
 fn socket() -> io::Result<&'static UnixDatagram> {
     if PIPE.get().is_none() {
@@ -50,16 +48,18 @@ pub fn prepareSignal(number: i32) -> io::Result<bool> {
             return Ok(false);
         }
         // SAFETY: zero initializes signal flags and mask storage. sigaction copies the handler and fills old.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
+        {
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
             let mut old = std::mem::MaybeUninit::uninit();
-            libc::sigemptyset(&mut action.sa_mask);
-            action.sa_flags = libc::SA_RESTART;
-            action.sa_sigaction = receive as *const () as usize;
-            if libc::sigaction(number, &action, old.as_mut_ptr()) != 0 {
+            if sigemptyset(&mut action.sa_mask) != 0 {
                 return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
             }
-            s.insert(number, (1, old.assume_init()));
+            action.sa_flags = libc::SA_RESTART;
+            action.sa_sigaction = receive as *const () as usize;
+            if unsafe { libc::sigaction(number, &action, old.as_mut_ptr()) } != 0 {
+                return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
+            }
+            s.insert(number, (1, unsafe { old.assume_init() }));
         }
         Ok(!READING.replace(true))
     })
@@ -72,9 +72,7 @@ pub(crate) fn release(n: i32) {
                 return;
             }
             // SAFETY: old came from sigaction on this signal.
-            unsafe {
-                libc::sigaction(n, old, std::ptr::null_mut());
-            }
+            unsafe { libc::sigaction(n, old, std::ptr::null_mut()) };
             s.remove(&n);
             if s.is_empty() {
                 if let Some(p) = PIPE.get() {

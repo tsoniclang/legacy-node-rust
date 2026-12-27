@@ -4,59 +4,86 @@ use std::{
     mem::MaybeUninit,
 };
 unsafe extern "C" {
-    static mach_task_self_: u32;
-    fn mach_host_self() -> u32;
-    fn mach_thread_self() -> u32;
+    // The process task port is initialized by Darwin before this program runs.
+    safe static mach_task_self_: u32;
+    safe fn mach_host_self() -> u32;
+    safe fn mach_thread_self() -> u32;
     fn mach_port_deallocate(task: u32, name: u32) -> i32;
     fn malloc_zone_statistics(zone: *mut c_void, stats: *mut usize);
 }
+// Darwin returns a send right for each successful host or thread query.
+struct Right(u32);
+impl Drop for Right {
+    fn drop(&mut self) {
+        // This task holds the right until the query finishes.
+        let task = mach_task_self_;
+        unsafe { mach_port_deallocate(task, self.0) };
+    }
+}
+struct Ticks {
+    ptr: std::ptr::NonNull<libc::integer_t>,
+    words: usize,
+}
+impl Drop for Ticks {
+    fn drop(&mut self) {
+        // The kernel allocated this complete tick array in our task.
+        let task = mach_task_self_;
+        unsafe {
+            libc::vm_deallocate(
+                task,
+                self.ptr.as_ptr() as _,
+                self.words * size_of::<libc::integer_t>(),
+            )
+        };
+    }
+}
 fn wall() -> f64 {
-    crate::process::clock(libc::CLOCK_REALTIME).as_secs_f64()
+    crate::process::clock(rustix::time::ClockId::Realtime).as_secs_f64()
 }
 pub fn processAge() -> io::Result<f64> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let n = size_of::<libc::proc_bsdinfo>() as i32;
     // SAFETY: flavor and requested record agree and the size is checked before reading.
-    unsafe {
-        if libc::proc_pidinfo(
-            libc::getpid(),
+    if unsafe {
+        libc::proc_pidinfo(
+            std::process::id() as i32,
             libc::PROC_PIDTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
             n,
-        ) != n
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let b = info.assume_init();
-        Ok((wall() - b.pbi_start_tvsec as f64 - b.pbi_start_tvusec as f64 / 1e6).max(0.))
+        )
+    } != n
+    {
+        return Err(io::Error::last_os_error());
     }
+    let b = unsafe { info.assume_init() };
+    Ok((wall() - b.pbi_start_tvsec as f64 - b.pbi_start_tvusec as f64 / 1e6).max(0.))
 }
 pub fn memoryNumbers() -> io::Result<[i64; 5]> {
     let mut info = MaybeUninit::<libc::proc_taskinfo>::uninit();
     let n = size_of::<libc::proc_taskinfo>() as i32;
     let mut stats = [0usize; 4];
     // SAFETY: correct proc_taskinfo flavor and byte length. Darwin malloc_statistics_t occupies four machine words on arm64.
-    unsafe {
-        if libc::proc_pidinfo(
-            libc::getpid(),
+    if unsafe {
+        libc::proc_pidinfo(
+            std::process::id() as i32,
             libc::PROC_PIDTASKINFO,
             0,
             info.as_mut_ptr().cast(),
             n,
-        ) != n
-        {
-            return Err(io::Error::last_os_error());
-        }
-        libc_zone(&mut stats);
-        Ok([
-            info.assume_init().pti_resident_size as i64,
-            stats[3] as i64,
-            stats[1] as i64,
-            0,
-            0,
-        ])
+        )
+    } != n
+    {
+        return Err(io::Error::last_os_error());
     }
+    libc_zone(&mut stats);
+    Ok([
+        unsafe { info.assume_init() }.pti_resident_size as i64,
+        stats[3] as i64,
+        stats[1] as i64,
+        0,
+        0,
+    ])
 }
 fn libc_zone(stats: &mut [usize; 4]) {
     // SAFETY: a null zone requests the aggregate, stats is four aligned words.
@@ -66,24 +93,21 @@ pub fn thread_cpu() -> io::Result<[i64; 2]> {
     let mut b = MaybeUninit::<libc::thread_basic_info>::uninit();
     let mut count = (size_of::<libc::thread_basic_info>() / 4) as u32;
     // SAFETY: the flavor selects thread_basic_info. Release the acquired send right on both paths.
-    unsafe {
-        let thread = mach_thread_self();
-        let rc = libc::thread_info(
-            thread,
+    let thread = Right(mach_thread_self());
+    let rc = unsafe {
+        libc::thread_info(
+            thread.0,
             libc::THREAD_BASIC_INFO as _,
             b.as_mut_ptr().cast(),
             &mut count,
-        );
-        mach_port_deallocate(mach_task_self_, thread);
-        if rc != 0 {
-            return Err(io::Error::other("thread_info failed"));
-        }
-        let t = b.assume_init();
-        Ok(
-            [t.user_time, t.system_time]
-                .map(|v| v.seconds as i64 * 1000000 + v.microseconds as i64),
         )
+    };
+
+    if rc != 0 || count as usize != size_of::<libc::thread_basic_info>() / 4 {
+        return Err(io::Error::other("thread_info failed"));
     }
+    let t = unsafe { b.assume_init() };
+    Ok([t.user_time, t.system_time].map(|v| v.seconds as i64 * 1000000 + v.microseconds as i64))
 }
 fn query(key: &CStr, out: &mut [u8]) -> io::Result<usize> {
     let mut n = out.len();
@@ -100,6 +124,9 @@ fn query(key: &CStr, out: &mut [u8]) -> io::Result<usize> {
     {
         return Err(io::Error::last_os_error());
     }
+    if n > out.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok(n)
 }
 pub fn systemUptime() -> f64 {
@@ -108,13 +135,15 @@ pub fn systemUptime() -> f64 {
         return 0.0;
     }
     // Darwin libuv subtracts the two whole-second fields independently.
-    let now = crate::process::clock(libc::CLOCK_REALTIME).as_secs() as i64;
+    let now = crate::process::clock(rustix::time::ClockId::Realtime).as_secs() as i64;
     let boot = i64::from_ne_bytes(t[..8].try_into().unwrap());
     (now - boot) as f64
 }
 pub fn totalMemory() -> io::Result<i64> {
     let mut n = [0; 8];
-    query(c"hw.memsize", &mut n)?;
+    if query(c"hw.memsize", &mut n)? != n.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok(i64::from_ne_bytes(n))
 }
 pub fn freeMemory() -> io::Result<i64> {
@@ -127,20 +156,20 @@ fn page_bytes(reclaimable: bool) -> io::Result<i64> {
     let mut info = MaybeUninit::<libc::vm_statistics>::uninit();
     let mut n = (size_of::<libc::vm_statistics>() / 4) as u32;
     // SAFETY: HOST_VM_INFO initializes vm_statistics. Release the host port before returning.
-    unsafe {
-        let host = mach_host_self();
-        let rc = libc::host_statistics(host, libc::HOST_VM_INFO, info.as_mut_ptr().cast(), &mut n);
-        mach_port_deallocate(mach_task_self_, host);
-        if rc != 0 {
-            return Err(io::Error::other("host_statistics failed"));
-        }
-        let vm = info.assume_init();
-        let mut pages = i64::from(vm.free_count);
-        if reclaimable {
-            pages += i64::from(vm.inactive_count) + i64::from(vm.purgeable_count);
-        }
-        Ok(pages * libc::sysconf(libc::_SC_PAGESIZE))
+    let host = Right(mach_host_self());
+    let rc = unsafe {
+        libc::host_statistics(host.0, libc::HOST_VM_INFO, info.as_mut_ptr().cast(), &mut n)
+    };
+
+    if rc != 0 || n as usize != size_of::<libc::vm_statistics>() / 4 {
+        return Err(io::Error::other("host_statistics failed"));
     }
+    let vm = unsafe { info.assume_init() };
+    let mut pages = i64::from(vm.free_count);
+    if reclaimable {
+        pages += i64::from(vm.inactive_count) + i64::from(vm.purgeable_count);
+    }
+    Ok(pages * rustix::param::page_size() as i64)
 }
 pub fn cpuSnapshot(
     models: &mut Vec<tsonic_runtime::Text>,
@@ -157,26 +186,33 @@ pub fn cpuSnapshot(
     let mhz = (u64::from_ne_bytes(speed) / 1000000) as u32;
     let (mut cpus, mut len, mut ptr) = (0, 0, std::ptr::null_mut());
     // SAFETY: on success the kernel owns len integer ticks in the returned region until vm_deallocate.
-    unsafe {
-        let host = mach_host_self();
-        let rc = libc::host_processor_info(
-            host,
+    let host = Right(mach_host_self());
+    let rc = unsafe {
+        libc::host_processor_info(
+            host.0,
             libc::PROCESSOR_CPU_LOAD_INFO,
             &mut cpus,
             &mut ptr,
             &mut len,
-        );
-        mach_port_deallocate(mach_task_self_, host);
-        if rc != 0 || ptr.is_null() {
-            return Err(io::Error::other("host_processor_info failed"));
-        }
-        let scale = 1000. / libc::sysconf(libc::_SC_CLK_TCK) as f64;
-        for v in std::slice::from_raw_parts(ptr, len as usize).chunks_exact(4) {
-            models.push(name.as_str().into());
-            speeds.push(mhz);
-            times.extend([v[0], v[3], v[1], v[2], 0].map(|x| x as u32 as f64 * scale))
-        }
-        libc::vm_deallocate(mach_task_self_, ptr as _, len as usize * 4);
+        )
+    };
+
+    if rc != 0 {
+        return Err(io::Error::other("host_processor_info failed"));
+    }
+    let ticks = Ticks {
+        ptr: std::ptr::NonNull::new(ptr).ok_or(io::ErrorKind::InvalidData)?,
+        words: len as usize,
+    };
+    if ticks.words != cpus as usize * 4 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let scale = 1000. / rustix::param::clock_ticks_per_second() as f64;
+    for v in unsafe { std::slice::from_raw_parts(ticks.ptr.as_ptr(), ticks.words) }.chunks_exact(4)
+    {
+        models.push(name.as_str().into());
+        speeds.push(mhz);
+        times.extend([v[0], v[3], v[1], v[2], 0].map(|x| x as u32 as f64 * scale))
     }
     Ok(())
 }

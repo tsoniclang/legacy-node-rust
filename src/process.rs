@@ -43,59 +43,61 @@ pub fn processNumber() -> i32 {
     std::process::id() as i32
 }
 pub fn parentNumber() -> i32 {
-    // SAFETY: getppid has no pointer arguments.
-    unsafe { libc::getppid() }
+    rustix::process::Pid::as_raw(rustix::process::getppid())
 }
 pub fn onFirstThread() -> bool {
-    // SAFETY: both queries take no arguments.
     #[cfg(target_os = "linux")]
-    unsafe {
-        libc::gettid() == libc::getpid()
+    {
+        rustix::thread::gettid().as_raw_pid() == std::process::id() as i32
     }
     #[cfg(target_os = "macos")]
-    unsafe {
-        libc::pthread_main_np() != 0
+    {
+        unsafe extern "C" {
+            safe fn pthread_main_np() -> i32;
+        }
+        pthread_main_np() != 0
     }
 }
 pub fn userNumber(effective: bool) -> u32 {
-    // SAFETY: these queries have no pointer arguments.
-    unsafe {
-        if effective {
-            libc::geteuid()
-        } else {
-            libc::getuid()
-        }
+    if effective {
+        rustix::process::geteuid()
+    } else {
+        rustix::process::getuid()
     }
+    .as_raw()
 }
 pub fn groupNumber(effective: bool) -> u32 {
-    // SAFETY: these queries have no pointer arguments.
-    unsafe {
-        if effective {
-            libc::getegid()
-        } else {
-            libc::getgid()
-        }
+    if effective {
+        rustix::process::getegid()
+    } else {
+        rustix::process::getgid()
     }
+    .as_raw()
 }
 pub fn groupNumbers() -> io::Result<Vec<u32>> {
-    // SAFETY: null for the sizing call, then space for n group IDs.
-    unsafe {
-        let n = libc::getgroups(0, std::ptr::null_mut());
-        if n < 0 {
-            return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
-        }
-        let mut v = vec![0; n as usize];
-        let count = libc::getgroups(n, v.as_mut_ptr());
-        if count < 0 {
-            return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
-        }
-        v.truncate(count as usize);
-        let g = groupNumber(true);
-        if !v.contains(&g) {
-            v.push(g)
-        }
-        Ok(v)
+    // rustix returns Vec<Gid>, requiring a second conversion to the public Vec<u32>.
+    // Size first, then supply storage for that many group IDs.
+    let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if n < 0 {
+        return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
     }
+    let mut v = Vec::with_capacity(n as usize);
+    let count = unsafe { libc::getgroups(n, v.as_mut_ptr()) };
+    if count < 0 {
+        return Err(crate::system_errno::symbolic(io::Error::last_os_error()));
+    }
+    // A second sizing call (n == 0) never writes, even if membership grew.
+    if count > n {
+        return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+            libc::EINVAL,
+        )));
+    }
+    unsafe { v.set_len(count as usize) };
+    let g = groupNumber(true);
+    if !v.contains(&g) {
+        v.push(g)
+    }
+    Ok(v)
 }
 fn ok(code: i32) -> io::Result<()> {
     if code < 0 {
@@ -107,14 +109,23 @@ fn ok(code: i32) -> io::Result<()> {
 pub fn abortProgram() -> ! {
     std::process::abort()
 }
+// Unlike rustix's typed signals, kill accepts signal zero and group IDs.
+// libc changes credentials process-wide, not just on the calling thread.
+unsafe extern "C" {
+    safe fn kill(pid: libc::pid_t, number: i32) -> i32;
+    safe fn setuid(id: libc::uid_t) -> i32;
+    safe fn seteuid(id: libc::uid_t) -> i32;
+    safe fn setgid(id: libc::gid_t) -> i32;
+    safe fn setegid(id: libc::gid_t) -> i32;
+    safe fn getrusage(who: i32, out: &mut std::mem::MaybeUninit<libc::rusage>) -> i32;
+}
 pub fn signalProcess(pid: i32, number: i32) -> io::Result<bool> {
-    // SAFETY: kill takes integer arguments only.
-    ok(unsafe { libc::kill(pid, number) })?;
+    ok(kill(pid, number))?;
     Ok(true)
 }
 pub fn writeMask(mask: u32) -> u32 {
     // SAFETY: umask takes a mode value only. The Tsonic caller restricts writes to the program thread.
-    unsafe { libc::umask(mask as _) as u32 }
+    rustix::process::umask(rustix::fs::Mode::from_bits_retain(mask as _)).bits() as u32
 }
 pub fn readMask() -> u32 {
     #[cfg(target_os = "linux")]
@@ -131,14 +142,11 @@ pub fn readMask() -> u32 {
     mask
 }
 pub fn setNumber(user: bool, effective: bool, number: u32) -> io::Result<()> {
-    // SAFETY: all four functions accept scalar IDs.
-    ok(unsafe {
-        match (user, effective) {
-            (true, true) => libc::seteuid(number),
-            (true, false) => libc::setuid(number),
-            (false, true) => libc::setegid(number),
-            _ => libc::setgid(number),
-        }
+    ok(match (user, effective) {
+        (true, true) => seteuid(number),
+        (true, false) => setuid(number),
+        (false, true) => setegid(number),
+        _ => setgid(number),
     })
 }
 // The native declaration borrows a list. A slice has a distinct ABI.
@@ -161,70 +169,84 @@ pub fn accountNumber(name: &str, user: bool) -> io::Result<u32> {
     if user {
         return Ok(account(Some(&name), 0)?.0);
     }
-    let mut buf = vec![0; 65536];
+    let mut buf = Vec::<libc::c_char>::with_capacity(65536);
     let mut group = std::mem::MaybeUninit::uninit();
     let mut found = std::ptr::null_mut();
     // SAFETY: storage is writable for the requested length. Only a successful lookup initializes group.
-    unsafe {
-        let rc = libc::getgrnam_r(
+    let rc = unsafe {
+        libc::getgrnam_r(
             name.as_ptr(),
             group.as_mut_ptr(),
             buf.as_mut_ptr(),
-            buf.len(),
+            buf.capacity(),
             &mut found,
-        );
-        if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
-            return Err(io::Error::other(
-                "ERR_UNKNOWN_CREDENTIAL: No such user or group",
-            ));
-        }
-        if rc != 0 {
-            return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
-                rc,
-            )));
-        }
-        Ok(group.assume_init().gr_gid)
+        )
+    };
+    if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
+        return Err(io::Error::other(
+            "ERR_UNKNOWN_CREDENTIAL: No such user or group",
+        ));
     }
+    if rc != 0 {
+        return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+            rc,
+        )));
+    }
+    Ok(unsafe { group.assume_init() }.gr_gid)
 }
 pub(crate) fn account(
     name: Option<&CStr>,
     id: u32,
 ) -> io::Result<(u32, u32, String, String, String)> {
-    let mut buf = vec![0; 65536];
+    let mut buf = Vec::<libc::c_char>::with_capacity(65536);
     let mut pw = std::mem::MaybeUninit::uninit();
     let mut found = std::ptr::null_mut();
     // SAFETY: getpw*_r writes to local storage and returns strings in buf. Copy before buf expires.
-    unsafe {
-        let rc = match name {
-            Some(n) => libc::getpwnam_r(
+    let rc = match name {
+        Some(n) => unsafe {
+            libc::getpwnam_r(
                 n.as_ptr(),
                 pw.as_mut_ptr(),
                 buf.as_mut_ptr(),
-                buf.len(),
+                buf.capacity(),
                 &mut found,
-            ),
-            None => libc::getpwuid_r(id, pw.as_mut_ptr(), buf.as_mut_ptr(), buf.len(), &mut found),
-        };
-        if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
-            return Err(io::Error::other(
-                "ERR_UNKNOWN_CREDENTIAL: No such user or group",
-            ));
-        }
-        if rc != 0 {
-            return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
-                rc,
-            )));
-        }
-        let p = pw.assume_init();
-        let text = |v| CStr::from_ptr(v).to_string_lossy().into_owned();
-        Ok((
-            p.pw_uid,
-            p.pw_gid,
-            text(p.pw_name),
-            text(p.pw_shell),
-            text(p.pw_dir),
-        ))
+            )
+        },
+        None => unsafe {
+            libc::getpwuid_r(
+                id,
+                pw.as_mut_ptr(),
+                buf.as_mut_ptr(),
+                buf.capacity(),
+                &mut found,
+            )
+        },
+    };
+    if rc == libc::ENOENT || (rc == 0 && found.is_null()) {
+        return Err(io::Error::other(
+            "ERR_UNKNOWN_CREDENTIAL: No such user or group",
+        ));
     }
+    if rc != 0 {
+        return Err(crate::system_errno::symbolic(io::Error::from_raw_os_error(
+            rc,
+        )));
+    }
+    let p = unsafe { pw.assume_init() };
+    let text = |v: *const libc::c_char| {
+        if v.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(v) }.to_string_lossy().into_owned()
+        }
+    };
+    Ok((
+        p.pw_uid,
+        p.pw_gid,
+        text(p.pw_name),
+        text(p.pw_shell),
+        text(p.pw_dir),
+    ))
 }
 pub fn accountName(number: u32) -> io::Result<String> {
     Ok(account(None, number)?.2)
@@ -239,9 +261,8 @@ pub fn updateTitle(text: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let short = text;
     let name = CString::new(short).map_err(io::Error::other)?;
-    // SAFETY: name is terminated. prctl copies at most 16 bytes.
     #[cfg(target_os = "linux")]
-    ok(unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0) })?;
+    rustix::thread::set_name(&name).map_err(|e| crate::system_errno::symbolic(e.into()))?;
     #[cfg(target_os = "macos")]
     {
         // SAFETY: pthread_setname_np copies the live C string.
@@ -258,25 +279,18 @@ pub fn updateTitle(text: &str) -> io::Result<()> {
     TITLE.with_borrow_mut(|t| text.clone_into(t));
     Ok(())
 }
-pub(crate) fn clock(id: libc::clockid_t) -> Duration {
-    let mut t = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: t is writable for one timespec.
-    unsafe { libc::clock_gettime(id, &mut t) };
+pub(crate) fn clock(id: rustix::time::ClockId) -> Duration {
+    let t = rustix::time::clock_gettime(id);
     Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 pub fn monotonicTime() -> i64 {
-    clock(libc::CLOCK_MONOTONIC).as_nanos() as i64
+    clock(rustix::time::ClockId::Monotonic).as_nanos() as i64
 }
 fn usage(who: libc::c_int) -> io::Result<libc::rusage> {
     let mut data = std::mem::MaybeUninit::uninit();
     // SAFETY: getrusage fills data on success.
-    unsafe {
-        ok(libc::getrusage(who, data.as_mut_ptr()))?;
-        Ok(data.assume_init())
-    }
+    ok(getrusage(who, &mut data))?;
+    Ok(unsafe { data.assume_init() })
 }
 fn micros(t: libc::timeval) -> i64 {
     t.tv_sec * 1000000 + t.tv_usec as i64

@@ -74,16 +74,25 @@ struct Name {
 unsafe extern "C" {
     fn OBJ_NAME_do_all_sorted(
         kind: i32,
-        visit: unsafe extern "C" fn(*const Name, *mut c_void),
+        visit: unsafe extern "C" fn(&Name, *mut c_void),
         ctx: *mut c_void,
     );
 }
-unsafe extern "C" fn collect(item: *const Name, ctx: *mut c_void) {
+// OpenSSL passes a live terminated label and the exclusive enumeration context.
+unsafe extern "C" fn collect(label: &Name, ctx: *mut c_void) {
     // The library lends the terminated label for this call. The caller owns the output vector.
-    unsafe {
-        (*ctx.cast::<Vec<String>>())
-            .push(CStr::from_ptr((*item).name).to_string_lossy().into_owned())
-    }
+    let _ = std::panic::catch_unwind(|| {
+        let Some(out) = (unsafe { ctx.cast::<Vec<String>>().as_mut() }) else {
+            return;
+        };
+        if !label.name.is_null() {
+            out.push(
+                unsafe { CStr::from_ptr(label.name) }
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    });
 }
 fn names(hash: bool) -> Vec<String> {
     openssl::init();

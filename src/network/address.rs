@@ -137,6 +137,13 @@ fn failure(code: i32) -> io::Error {
         .map_or_else(|| format!("EAI_{code}"), |s| s.to_string());
     io::Error::other(format!("{label}: address resolution failed"))
 }
+struct Addresses(std::ptr::NonNull<libc::addrinfo>);
+impl Drop for Addresses {
+    fn drop(&mut self) {
+        // One successful getaddrinfo owns the entire chain.
+        unsafe { libc::freeaddrinfo(self.0.as_ptr()) }
+    }
+}
 fn resolve(
     host: String,
     port: u16,
@@ -148,46 +155,65 @@ fn resolve(
     let service = CString::new(port.to_string())?;
     #[cfg(target_os = "macos")]
     let flags = (flags & 7) | ((flags & 8) << 8) | ((flags & 16) << 4) | ((flags & 32) << 5);
-    // SAFETY: addrinfo permits zero defaults. Both strings remain live. Each address is copied before the list is freed.
-    unsafe {
-        let mut hints: libc::addrinfo = std::mem::zeroed();
-        hints.ai_flags = flags | libc::AI_NUMERICSERV;
-        hints.ai_socktype = if datagram {
+    let hints = libc::addrinfo {
+        ai_flags: flags | libc::AI_NUMERICSERV,
+        ai_socktype: if datagram {
             libc::SOCK_DGRAM
         } else {
             libc::SOCK_STREAM
-        };
-        hints.ai_family = match family {
+        },
+        ai_family: match family {
             4 => libc::AF_INET,
             6 => libc::AF_INET6,
             _ => libc::AF_UNSPEC,
-        };
-        let mut head = std::ptr::null_mut();
-        let rc = libc::getaddrinfo(host.as_ptr(), service.as_ptr(), &hints, &mut head);
-        if rc != 0 {
-            return Err(failure(rc));
-        }
-        let mut p = head;
+        },
+        ai_protocol: 0,
+        ai_addrlen: 0,
+        ai_addr: std::ptr::null_mut(),
+        ai_canonname: std::ptr::null_mut(),
+        ai_next: std::ptr::null_mut(),
+    };
+    // Both strings and hints are borrowed until getaddrinfo returns.
+    let mut result = std::mem::MaybeUninit::uninit();
+    let rc =
+        unsafe { libc::getaddrinfo(host.as_ptr(), service.as_ptr(), &hints, result.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(failure(rc));
+    }
+    // Success initializes the head, which owns every borrowed node below.
+    let Some(head) = std::ptr::NonNull::new(unsafe { result.assume_init() }) else {
+        return Ok(vec![]);
+    };
+    Ok(Addresses(head).collect())
+}
+impl Addresses {
+    fn collect(&self) -> Vec<NativeAddress> {
+        // The chain is valid until this owner drops.
+        let mut p = self.0.as_ptr();
         let mut out = vec![];
-        while let Some(a) = p.as_ref() {
+        while let Some(a) = unsafe { p.as_ref() } {
             p = a.ai_next;
             if !a.ai_addr.is_null()
-                && matches!(a.ai_family, libc::AF_INET | libc::AF_INET6)
+                && match a.ai_family {
+                    libc::AF_INET => a.ai_addrlen as usize >= size_of::<libc::sockaddr_in>(),
+                    libc::AF_INET6 => a.ai_addrlen as usize >= size_of::<libc::sockaddr_in6>(),
+                    _ => false,
+                }
                 && (a.ai_addrlen as usize) <= size_of::<socket2::SockAddrStorage>()
             {
-                let mut storage = std::mem::zeroed::<socket2::SockAddrStorage>();
-                std::ptr::copy_nonoverlapping(
-                    a.ai_addr.cast::<u8>(),
-                    std::ptr::from_mut(&mut storage).cast(),
-                    a.ai_addrlen as usize,
-                );
-                out.push(SockAddr::new(storage, a.ai_addrlen).into())
+                // The native family and bounded length describe exactly the bytes copied.
+                let mut storage = socket2::SockAddrStorage::zeroed();
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        a.ai_addr.cast::<u8>(),
+                        std::ptr::from_mut(&mut storage).cast(),
+                        a.ai_addrlen as usize,
+                    )
+                };
+                out.push(unsafe { SockAddr::new(storage, a.ai_addrlen) }.into())
             }
         }
-        if !head.is_null() {
-            libc::freeaddrinfo(head)
-        }
-        Ok(out)
+        out
     }
 }
 pub async fn resolveHost(
@@ -205,29 +231,30 @@ pub fn resolveService(a: &NativeAddress) -> impl Future<Output = io::Result<Vec<
     let addr = a.clone();
     async move {
         tsonic_runtime::wait::work(move || {
-            let mut host = [0; 1025];
-            let mut service = [0; 64];
-            // SAFETY: live SockAddr and two writable buffers with their sizes. Success guarantees terminated strings.
-            unsafe {
-                let rc = libc::getnameinfo(
+            let mut host = [0u8; 1025];
+            let mut service = [0u8; 64];
+            // The socket lives through the call. Each pointer addresses
+            // the stated number of writable bytes, including the terminator.
+            let rc = unsafe {
+                libc::getnameinfo(
                     addr.0.as_ptr().cast(),
                     addr.0.len(),
-                    host.as_mut_ptr(),
-                    1025,
-                    service.as_mut_ptr(),
-                    64,
+                    host.as_mut_ptr().cast(),
+                    host.len() as _,
+                    service.as_mut_ptr().cast(),
+                    service.len() as _,
                     libc::NI_NAMEREQD,
-                );
-                if rc != 0 {
-                    return Err(failure(rc));
-                }
-                Ok(vec![
-                    CStr::from_ptr(host.as_ptr()).to_string_lossy().into_owned(),
-                    CStr::from_ptr(service.as_ptr())
-                        .to_string_lossy()
-                        .into_owned(),
-                ])
+                )
+            };
+            if rc != 0 {
+                return Err(failure(rc));
             }
+            let text = |bytes: &[u8]| {
+                CStr::from_bytes_until_nul(bytes)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .map_err(io::Error::other)
+            };
+            Ok(vec![text(&host)?, text(&service)?])
         })
         .map_err(io::Error::other)?
         .await

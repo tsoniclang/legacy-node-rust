@@ -30,7 +30,7 @@ fn channel() -> Option<AtomicI32> {
     #[cfg(target_os = "macos")]
     let (level, key, mut peer) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0i32);
     let mut len = size_of_val(&peer) as libc::socklen_t;
-    // SAFETY: getsockopt receives the exact platform credential buffer and its size.
+    // This number comes from the environment, so it is not a BorrowedFd yet.
     if unsafe {
         libc::getsockopt(
             fd,
@@ -40,6 +40,7 @@ fn channel() -> Option<AtomicI32> {
             &mut len,
         )
     } != 0
+        || len as usize != size_of_val(&peer)
     {
         return None;
     }

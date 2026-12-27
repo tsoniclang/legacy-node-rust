@@ -167,3 +167,17 @@ Each public module owns its entry file in `src`. The structure check excludes th
 The shared constructors for child processes, DNS records, file metadata, OS and process values, TLS options and URL parts keep the portable parameter lists. Any internal parameter grouping belongs in the shared source.
 
 Packaging extracts only lib and COPYING from the checksum-verified nghttp2 archive into a fresh directory. It replaces the prepared tree only after both the header and license are present. Cargo dependencies do not enter that source tree.
+
+## Rust native boundaries
+
+A typed owner releases each acquired resource in Drop. Borrow inputs for
+the call and publish only the initialized output covered by its status
+and returned length. A callback borrows its registered context until it
+returns and contains panics at the ABI boundary. Use safe Rust between
+individual foreign calls and pointer accesses. Keep an unsafe caller
+contract only when the caller must establish a storage or lifetime fact.
+
+Use rustix for system calls with the same flags, errors and ownership.
+A foreign function is safe to call when its declared types prove all its
+preconditions. An opaque object that the library updates through a shared
+reference has interior mutability. Callbacks borrow state only for the call.

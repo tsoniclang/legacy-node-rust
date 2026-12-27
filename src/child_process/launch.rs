@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::{self, Error, Result},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, OwnedFd},
         unix::process::CommandExt,
     },
     process::{Child, Command, Stdio},
@@ -38,23 +38,28 @@ fn spawn(p: &Plan, file: &std::path::Path) -> Result<Child> {
     }
     // Only async-signal-safe syscalls after fork. The plan owns the inherited
     // descriptor until spawn returns. Change CLOEXEC only in the child.
-    unsafe {
-        cmd.pre_exec(move || {
-            if detached && libc::setsid() < 0 {
-                return Err(Error::last_os_error());
+    {
+        let setup = move || {
+            if detached {
+                rustix::process::setsid()?;
             }
             if let Some(fd) = channel
-                && libc::fcntl(fd, libc::F_SETFD, 0) < 0
+                && unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0
             {
                 return Err(Error::last_os_error());
             }
-            let mut empty = std::mem::zeroed();
-            libc::sigemptyset(&mut empty);
-            if libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) < 0 {
+            let mut mask = std::mem::MaybeUninit::uninit();
+            if unsafe { libc::sigemptyset(mask.as_mut_ptr()) } != 0 {
+                return Err(Error::last_os_error());
+            }
+            if unsafe { libc::sigprocmask(libc::SIG_SETMASK, mask.as_ptr(), std::ptr::null_mut()) }
+                < 0
+            {
                 return Err(Error::last_os_error());
             }
             Ok(())
-        });
+        };
+        unsafe { cmd.pre_exec(setup) };
     }
     cmd.spawn()
 }
@@ -98,22 +103,18 @@ fn name(e: Error) -> String {
 }
 #[cfg(target_os = "linux")]
 fn monitor(pid: i32) -> Result<OwnedFd> {
-    // The unreaped child owns pid. A successful pidfd_open returns a new fd.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-    if fd < 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    use rustix::process::{Pid, PidfdFlags, pidfd_open};
+    Ok(pidfd_open(
+        Pid::from_raw(pid).ok_or(io::ErrorKind::InvalidInput)?,
+        PidfdFlags::empty(),
+    )?)
 }
 #[cfg(target_os = "macos")]
 fn monitor(pid: i32) -> Result<OwnedFd> {
     // One kqueue for the unreaped child, one registration, no event output.
-    unsafe {
-        let fd = libc::kqueue();
-        if fd < 0 {
-            return Err(Error::last_os_error());
-        }
-        let owner = OwnedFd::from_raw_fd(fd);
+    {
+        let owner = rustix::event::kqueue::kqueue()?;
+        let fd = owner.as_raw_fd();
         let event = libc::kevent {
             ident: pid as usize,
             filter: libc::EVFILT_PROC,
@@ -122,9 +123,8 @@ fn monitor(pid: i32) -> Result<OwnedFd> {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
-            || libc::kevent(fd, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0
-        {
+        rustix::io::fcntl_setfd(&owner, rustix::io::FdFlags::CLOEXEC)?;
+        if unsafe { libc::kevent(fd, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
             return Err(Error::last_os_error());
         }
         Ok(owner)
@@ -132,14 +132,8 @@ fn monitor(pid: i32) -> Result<OwnedFd> {
 }
 fn pipe(fd: impl Into<OwnedFd>) -> Result<File> {
     let f = File::from(fd.into());
-    // Only the parent's pipe end is changed. File owns it on every path.
-    unsafe {
-        let fd = f.as_raw_fd();
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(Error::last_os_error());
-        }
-    }
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    fcntl_setfl(&f, fcntl_getfl(&f)? | OFlags::NONBLOCK)?;
     Ok(f)
 }
 pub(super) fn launch(p: &NativePlan, path: &str, proc: &mut Process) -> Result<()> {

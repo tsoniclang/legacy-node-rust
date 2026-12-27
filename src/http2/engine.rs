@@ -8,6 +8,16 @@ use std::{
 };
 
 type Ptr = *mut c_void;
+// A session may call back while nghttp2 changes its private state.
+#[repr(C)]
+struct RawSession {
+    _private: std::cell::UnsafeCell<[u8; 0]>,
+}
+#[repr(C)]
+struct RawOptions {
+    _private: std::cell::UnsafeCell<[u8; 0]>,
+}
+
 #[repr(C)]
 struct Field {
     name: *const u8,
@@ -24,24 +34,27 @@ struct Priority {
 }
 type Make = unsafe extern "C" fn(*mut Ptr, Ptr, *const c_void, Ptr) -> i32;
 unsafe extern "C" {
-    fn nghttp2_session_callbacks_new(c: *mut Ptr) -> i32;
+    safe fn nghttp2_session_callbacks_new(c: &mut std::mem::MaybeUninit<Ptr>) -> i32;
     fn nghttp2_session_callbacks_del(c: Ptr);
-    fn nghttp2_option_new(o: *mut Ptr) -> i32;
+    safe fn nghttp2_option_new(o: &mut std::mem::MaybeUninit<Ptr>) -> i32;
     fn nghttp2_option_del(o: Ptr);
-    fn nghttp2_option_set_no_auto_window_update(o: Ptr, value: i32);
-    fn nghttp2_option_set_peer_max_concurrent_streams(o: Ptr, n: u32);
+    safe fn nghttp2_option_set_no_auto_window_update(o: &RawOptions, value: i32);
+    safe fn nghttp2_option_set_peer_max_concurrent_streams(o: &RawOptions, n: u32);
     fn nghttp2_session_client_new2(s: *mut Ptr, c: Ptr, user: *const c_void, o: Ptr) -> i32;
     fn nghttp2_session_server_new2(s: *mut Ptr, c: Ptr, user: *const c_void, o: Ptr) -> i32;
     fn nghttp2_session_del(s: Ptr);
-    fn nghttp2_submit_settings(s: Ptr, flags: u8, values: *const u32, count: usize) -> i32;
-    fn nghttp2_session_get_local_settings(s: Ptr, id: i32) -> u32;
-    fn nghttp2_session_get_remote_settings(s: Ptr, id: i32) -> u32;
-    fn nghttp2_session_mem_recv2(s: Ptr, p: *const u8, n: usize) -> isize;
-    fn nghttp2_session_mem_send2(s: Ptr, p: *mut *const u8) -> isize;
-    fn nghttp2_session_consume_connection(s: Ptr, n: usize) -> i32;
-    fn nghttp2_session_consume_stream(s: Ptr, id: i32, n: usize) -> i32;
+    fn nghttp2_submit_settings(s: &RawSession, flags: u8, values: *const u32, count: usize) -> i32;
+    safe fn nghttp2_session_get_local_settings(s: &RawSession, id: i32) -> u32;
+    safe fn nghttp2_session_get_remote_settings(s: &RawSession, id: i32) -> u32;
+    fn nghttp2_session_mem_recv2(s: &RawSession, p: *const u8, n: usize) -> isize;
+    safe fn nghttp2_session_mem_send2(
+        s: &RawSession,
+        p: &mut std::mem::MaybeUninit<*const u8>,
+    ) -> isize;
+    safe fn nghttp2_session_consume_connection(s: &RawSession, n: usize) -> i32;
+    safe fn nghttp2_session_consume_stream(s: &RawSession, id: i32, n: usize) -> i32;
     fn nghttp2_submit_headers(
-        s: Ptr,
+        s: &RawSession,
         flags: u8,
         id: i32,
         priority: *const Priority,
@@ -49,12 +62,12 @@ unsafe extern "C" {
         count: usize,
         user: Ptr,
     ) -> i32;
-    fn nghttp2_submit_data2(s: Ptr, flags: u8, id: i32, source: *const Provider) -> i32;
-    fn nghttp2_submit_rst_stream(s: Ptr, flags: u8, id: i32, code: u32) -> i32;
-    fn nghttp2_submit_ping(s: Ptr, flags: u8, data: *const u8) -> i32;
-    fn nghttp2_session_get_last_proc_stream_id(s: Ptr) -> i32;
+    safe fn nghttp2_submit_data2(s: &RawSession, flags: u8, id: i32, source: &Provider) -> i32;
+    safe fn nghttp2_submit_rst_stream(s: &RawSession, flags: u8, id: i32, code: u32) -> i32;
+    safe fn nghttp2_submit_ping(s: &RawSession, flags: u8, data: &[u8; 8]) -> i32;
+    safe fn nghttp2_session_get_last_proc_stream_id(s: &RawSession) -> i32;
     fn nghttp2_submit_goaway(
-        s: Ptr,
+        s: &RawSession,
         flags: u8,
         id: i32,
         code: u32,
@@ -62,18 +75,39 @@ unsafe extern "C" {
         n: usize,
     ) -> i32;
 }
+struct Callbacks(std::ptr::NonNull<c_void>);
+struct Options(std::ptr::NonNull<c_void>);
+struct Session(std::ptr::NonNull<c_void>);
+impl Drop for Callbacks {
+    fn drop(&mut self) {
+        // The constructor transferred this callback table.
+        unsafe { nghttp2_session_callbacks_del(self.0.as_ptr()) }
+    }
+}
+impl Drop for Options {
+    fn drop(&mut self) {
+        // The session copies options before this owner ends.
+        unsafe { nghttp2_option_del(self.0.as_ptr()) }
+    }
+}
 struct Engine {
-    raw: Ptr,
+    raw: Session,
     state: Rc<RefCell<Context>>,
 }
-impl Drop for Engine {
+impl Drop for Session {
     fn drop(&mut self) {
         // Release the only session reference before its callback state.
-        unsafe { nghttp2_session_del(self.raw) }
+        unsafe { nghttp2_session_del(self.0.as_ptr()) }
     }
 }
 #[derive(Clone)]
 pub struct NativeSession(Rc<Engine>);
+impl NativeSession {
+    fn handle(&self) -> &RawSession {
+        // The Rc keeps the initialized session live for this borrow.
+        unsafe { self.0.raw.0.cast().as_ref() }
+    }
+}
 impl PartialEq for NativeSession {
     fn eq(&self, b: &Self) -> bool {
         Rc::ptr_eq(&self.0, &b.0)
@@ -95,33 +129,38 @@ fn check(status: i32) -> io::Result<()> {
     }
     Ok(())
 }
+fn checked(p: Ptr) -> io::Result<std::ptr::NonNull<c_void>> {
+    std::ptr::NonNull::new(p).ok_or_else(|| error("Missing native handle"))
+}
 pub fn nativeSession(server: bool, maximum: u32, limit: u32) -> io::Result<NativeSession> {
-    let mut raw = null_mut();
-    let mut callbacks = null_mut();
-    let mut options = null_mut();
     let state = Rc::new(RefCell::new(Context::new(limit)));
     let make: Make = if server {
         nghttp2_session_server_new2
     } else {
         nghttp2_session_client_new2
     };
-    // The session copies the callbacks and options. The callback target lives
-    // in a stable Rc allocation, remains on the program thread and outlives session_del.
-    unsafe {
-        check(nghttp2_session_callbacks_new(&mut callbacks))?;
-        install(callbacks);
-        let status = nghttp2_option_new(&mut options);
-        if status < 0 {
-            nghttp2_session_callbacks_del(callbacks);
-            return Err(error(format!("nghttp2 returned {status}")));
-        }
-        nghttp2_option_set_no_auto_window_update(options, 1);
-        nghttp2_option_set_peer_max_concurrent_streams(options, maximum);
-        let status = make(&mut raw, callbacks, Rc::as_ptr(&state).cast(), options);
-        nghttp2_option_del(options);
-        nghttp2_session_callbacks_del(callbacks);
-        check(status)?;
-    }
+    let mut slot = std::mem::MaybeUninit::<Ptr>::uninit();
+    // Each constructor writes its output pointer on success only.
+    check(nghttp2_session_callbacks_new(&mut slot))?;
+    let callbacks = Callbacks(checked(unsafe { slot.assume_init() })?);
+    // This fresh table is used only with the stable context below.
+    install(unsafe { callbacks.0.cast().as_ref() });
+    check(nghttp2_option_new(&mut slot))?;
+    let options = Options(checked(unsafe { slot.assume_init() })?);
+    // Both setters borrow the live options without retaining them.
+    let config = unsafe { options.0.cast().as_ref() };
+    nghttp2_option_set_no_auto_window_update(config, 1);
+    nghttp2_option_set_peer_max_concurrent_streams(config, maximum);
+    // The session copies both tables and drops before its Rc callback state.
+    check(unsafe {
+        make(
+            slot.as_mut_ptr(),
+            callbacks.0.as_ptr(),
+            Rc::as_ptr(&state).cast(),
+            options.0.as_ptr(),
+        )
+    })?;
+    let raw = Session(checked(unsafe { slot.assume_init() })?);
     Ok(NativeSession(Rc::new(Engine { raw, state })))
 }
 pub fn nativeSubmit(s: &NativeSession, settings: &[u32]) -> io::Result<()> {
@@ -129,7 +168,7 @@ pub fn nativeSubmit(s: &NativeSession, settings: &[u32]) -> io::Result<()> {
         return Err(error("Incomplete settings record"));
     }
     // nghttp2 copies each pair of 32-bit identifier and value.
-    check(unsafe { nghttp2_submit_settings(s.0.raw, 0, settings.as_ptr(), settings.len() / 2) })
+    check(unsafe { nghttp2_submit_settings(s.handle(), 0, settings.as_ptr(), settings.len() / 2) })
 }
 pub fn nativeSettings(s: &NativeSession, peer: bool) -> io::Result<Vec<u32>> {
     let get = if peer {
@@ -138,12 +177,12 @@ pub fn nativeSettings(s: &NativeSession, peer: bool) -> io::Result<Vec<u32>> {
         nghttp2_session_get_local_settings
     };
     // Standard setting identifiers on a live session.
-    Ok((1..=6).map(|id| unsafe { get(s.0.raw, id) }).collect())
+    Ok((1..=6).map(|id| get(s.handle(), id)).collect())
 }
 pub fn nativeFeed(s: &NativeSession, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         // The input remains borrowed until recv returns. Callbacks copy retained bytes.
-        let n = unsafe { nghttp2_session_mem_recv2(s.0.raw, data.as_ptr(), data.len()) };
+        let n = unsafe { nghttp2_session_mem_recv2(s.handle(), data.as_ptr(), data.len()) };
         if n <= 0 || n as usize > data.len() {
             return Err(error(format!("Invalid HTTP/2 input ({n})")));
         }
@@ -152,25 +191,28 @@ pub fn nativeFeed(s: &NativeSession, mut data: &[u8]) -> io::Result<()> {
     let received = std::mem::take(&mut s.0.state.borrow_mut().received);
     // Return connection credit now. Stream credit follows consumer progress.
     if received != 0 {
-        check(unsafe { nghttp2_session_consume_connection(s.0.raw, received) })?;
+        check(nghttp2_session_consume_connection(s.handle(), received))?;
     }
     Ok(())
 }
 pub fn nativeOutput(s: &NativeSession) -> io::Result<Vec<u8>> {
     let mut out = vec![];
     while out.len() < 65536 {
-        let mut addr = null();
+        let mut addr = std::mem::MaybeUninit::uninit();
         // Copy the borrowed output before any further session call invalidates it.
-        unsafe {
-            let n = nghttp2_session_mem_send2(s.0.raw, &mut addr);
-            if n == 0 {
-                break;
-            }
-            if n < 0 {
-                return Err(error(format!("Invalid HTTP/2 output ({n})")));
-            }
-            out.extend_from_slice(std::slice::from_raw_parts(addr, n as usize));
+        let n = nghttp2_session_mem_send2(s.handle(), &mut addr);
+        if n == 0 {
+            break;
         }
+        if n < 0 {
+            return Err(error(format!("Invalid HTTP/2 output ({n})")));
+        }
+        let addr = unsafe { addr.assume_init() };
+        if addr.is_null() {
+            return Err(error(format!("Invalid HTTP/2 output ({n})")));
+        }
+        // A positive length covers exactly this borrowed frame.
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(addr, n as usize) });
     }
     Ok(out)
 }
@@ -225,7 +267,7 @@ pub fn nativeHeaders(
     // Zero NV flags ask nghttp2 to copy the names and values on submission.
     let rc = unsafe {
         nghttp2_submit_headers(
-            s.0.raw,
+            s.handle(),
             ending.into(),
             id,
             if exclusive { &p } else { null() },
@@ -246,37 +288,60 @@ pub fn nativeData(s: &NativeSession, id: u32, bytes: Vec<u8>, ending: bool) -> i
     }
     // Submission copies the provider. The read callback is invoked during send,
     // after the owned payload has been installed under its stream id.
-    check(unsafe { nghttp2_submit_data2(s.0.raw, ending.into(), id, &provider()) })?;
+    check(nghttp2_submit_data2(
+        s.handle(),
+        ending.into(),
+        id,
+        &provider(),
+    ))?;
     s.0.state.borrow_mut().bodies.insert(id, (bytes, 0));
     Ok(())
 }
 pub fn nativeConsume(s: &NativeSession, id: u32, n: u32) -> io::Result<()> {
     // Session ownership remains with s for this synchronous operation.
-    check(unsafe { nghttp2_session_consume_stream(s.0.raw, id as i32, n as usize) })
+    check(nghttp2_session_consume_stream(
+        s.handle(),
+        id as i32,
+        n as usize,
+    ))
 }
 pub fn nativeReset(s: &NativeSession, id: u32, code: u32) -> io::Result<()> {
     // A live session, scalar arguments and no borrowed payload.
-    check(unsafe { nghttp2_submit_rst_stream(s.0.raw, 0, id as i32, code) })
+    check(nghttp2_submit_rst_stream(s.handle(), 0, id as i32, code))
 }
 pub fn nativePing(s: &NativeSession, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() != 8 {
+    let Ok(payload) = bytes.try_into() else {
         return Err(io::Error::other(
             "ERR_HTTP2_PING_LENGTH: A ping payload must be eight bytes",
         ));
-    }
+    };
     // nghttp2 copies exactly eight bytes.
-    check(unsafe { nghttp2_submit_ping(s.0.raw, 0, bytes.as_ptr()) })
+    check(nghttp2_submit_ping(s.handle(), 0, payload))
 }
 pub fn nativeGoaway(s: &NativeSession) -> io::Result<()> {
-    // Both operations borrow the same session. No debug payload.
-    unsafe {
-        check(nghttp2_submit_goaway(
-            s.0.raw,
-            0,
-            nghttp2_session_get_last_proc_stream_id(s.0.raw),
-            0,
-            null(),
-            0,
-        ))
+    // Both calls borrow this session without a debug payload.
+    let session = s.handle();
+    let last = nghttp2_session_get_last_proc_stream_id(session);
+    check(unsafe { nghttp2_submit_goaway(session, 0, last, 0, null(), 0) })
+}
+
+#[test]
+fn session_receives_settings_and_ping() -> io::Result<()> {
+    let client = nativeSession(false, 100, 4096)?;
+    let server = nativeSession(true, 100, 4096)?;
+    nativeSubmit(&client, &[3, 42])?;
+    nativeSubmit(&server, &[])?;
+    assert!(nativeSubmit(&client, &[3]).is_err());
+    assert!(nativePing(&client, b"short").is_err());
+    nativePing(&client, b"12345678")?;
+    nativeFeed(&server, &nativeOutput(&client)?)?;
+    assert_eq!(nativeSettings(&server, true)?[2], 42);
+    nativeFeed(&client, &nativeOutput(&server)?)?;
+    while let Some(event) = nativeNext(&client)? {
+        if eventKind(&event) == 5 {
+            assert_eq!(eventBytes(&event), b"12345678");
+            return Ok(());
+        }
     }
+    panic!("missing ping acknowledgement")
 }

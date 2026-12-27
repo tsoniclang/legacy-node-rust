@@ -10,9 +10,11 @@ pub fn processAge() -> io::Result<f64> {
         .and_then(|(_, x)| x.split_whitespace().nth(19))
         .and_then(|x| x.parse().ok())
         .ok_or_else(|| io::Error::other("Invalid process start time"))?;
-    // SAFETY: sysconf takes a scalar selector.
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    Ok((crate::process::clock(libc::CLOCK_BOOTTIME).as_secs_f64() - ticks / hz as f64).max(0.))
+    let hz = rustix::param::clock_ticks_per_second();
+    Ok(
+        (crate::process::clock(rustix::time::ClockId::Boottime).as_secs_f64() - ticks / hz as f64)
+            .max(0.),
+    )
 }
 #[cfg(target_os = "linux")]
 pub fn memoryNumbers() -> io::Result<[i64; 5]> {
@@ -22,8 +24,11 @@ pub fn memoryNumbers() -> io::Result<[i64; 5]> {
         .nth(1)
         .and_then(|x| x.parse().ok())
         .ok_or_else(|| io::Error::other("Invalid resident size"))?;
-    // SAFETY: both calls return values without retaining pointers.
-    let (size, m) = unsafe { (libc::sysconf(libc::_SC_PAGESIZE), libc::mallinfo2()) };
+    let size = rustix::param::page_size() as i64;
+    unsafe extern "C" {
+        safe fn mallinfo2() -> libc::mallinfo2;
+    }
+    let m = mallinfo2();
     Ok([
         pages * size,
         (m.arena + m.hblkhd) as i64,
@@ -34,16 +39,8 @@ pub fn memoryNumbers() -> io::Result<[i64; 5]> {
 }
 fn bound(available: bool) -> io::Result<i64> {
     let mut result = i64::MAX;
-    let mut r = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: getrlimit writes only to the supplied record.
-    if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut r) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if r.rlim_cur != libc::RLIM_INFINITY {
-        result = (r.rlim_cur as i64).saturating_sub(if available { memoryNumbers()?[0] } else { 0 })
+    if let Some(current) = rustix::process::getrlimit(rustix::process::Resource::As).current {
+        result = (current as i64).saturating_sub(if available { memoryNumbers()?[0] } else { 0 })
     }
     #[cfg(target_os = "linux")]
     {

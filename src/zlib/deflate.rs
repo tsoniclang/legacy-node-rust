@@ -2,10 +2,15 @@ use super::{Cursor, Error, Options, Result};
 use libz_sys::*;
 use std::ptr::null_mut;
 
-unsafe extern "C" fn allocate(_: voidpf, n: u32, size: u32) -> voidpf {
-    // zlib requests a zeroed allocation. calloc checks the product.
-    unsafe { libc::calloc(n as usize, size as usize) }
+unsafe extern "C" {
+    safe fn calloc(count: usize, size: usize) -> voidpf;
+    safe fn zlibVersion() -> *const std::ffi::c_char;
 }
+extern "C" fn allocate(_: voidpf, n: u32, size: u32) -> voidpf {
+    // zlib requests a zeroed allocation. calloc checks the product.
+    calloc(n as usize, size as usize)
+}
+// Only pointers returned by allocate may be released here.
 unsafe extern "C" fn release(_: voidpf, p: voidpf) {
     // zlib returns each allocation once.
     unsafe { libc::free(p) }
@@ -33,15 +38,31 @@ pub(super) struct Deflate {
 // Sole owner. The boxed stream has a stable address, allocators are thread-safe,
 // and no input or output pointer is used between calls.
 unsafe impl Send for Deflate {}
+fn progress(input: u32, output: u32, stream: &z_stream) -> Result<(usize, usize)> {
+    if stream.avail_in > input || stream.avail_out > output {
+        return Err(Error::other("Z_STREAM_ERROR: invalid zlib extent"));
+    }
+    Ok((
+        (input - stream.avail_in) as usize,
+        (output - stream.avail_out) as usize,
+    ))
+}
+#[test]
+fn checked_progress() {
+    let mut stream = empty_stream();
+    stream.avail_in = 4;
+    stream.avail_out = 3;
+    assert!(progress(3, 3, &stream).is_err());
+    assert!(progress(4, 2, &stream).is_err());
+    assert_eq!(progress(7, 7, &stream).unwrap(), (3, 4));
+}
 impl Drop for Deflate {
     fn drop(&mut self) {
         // Only initialized streams reach Drop and the matching end is called once.
-        unsafe {
-            if self.read {
-                inflateEnd(&mut *self.stream);
-            } else {
-                deflateEnd(&mut *self.stream);
-            }
+        if self.read {
+            unsafe { inflateEnd(&mut *self.stream) };
+        } else {
+            unsafe { deflateEnd(&mut *self.stream) };
         }
     }
 }
@@ -97,20 +118,23 @@ impl Deflate {
         let mut stream = empty_stream();
         let size = size_of::<z_stream>() as i32;
         // The version and layout belong to the linked libz. The stream remains boxed.
-        let status = unsafe {
+        let version = zlibVersion();
+        let status = {
             if read {
-                inflateInit2_(&mut *stream, bits, zlibVersion(), size)
+                unsafe { inflateInit2_(&mut *stream, bits, version, size) }
             } else {
-                deflateInit2_(
-                    &mut *stream,
-                    level,
-                    8,
-                    bits,
-                    memory,
-                    strategy,
-                    zlibVersion(),
-                    size,
-                )
+                unsafe {
+                    deflateInit2_(
+                        &mut *stream,
+                        level,
+                        8,
+                        bits,
+                        memory,
+                        strategy,
+                        version,
+                        size,
+                    )
+                }
             }
         };
         if status != Z_OK {
@@ -138,11 +162,11 @@ impl Deflate {
             .ok_or_else(|| Error::other("Z_NEED_DICT: Missing dictionary"))?;
         let n = u32::try_from(d.len()).map_err(Error::other)?;
         // zlib copies the dictionary before returning.
-        let code = unsafe {
+        let code = {
             if self.read {
-                inflateSetDictionary(&mut *self.stream, d.as_ptr(), n)
+                unsafe { inflateSetDictionary(&mut *self.stream, d.as_ptr(), n) }
             } else {
-                deflateSetDictionary(&mut *self.stream, d.as_ptr(), n)
+                unsafe { deflateSetDictionary(&mut *self.stream, d.as_ptr(), n) }
             }
         };
         if code == Z_OK {
@@ -169,7 +193,35 @@ impl Deflate {
         Ok(true)
     }
 
-    pub(super) fn process(&mut self, data: &[u8], c: &mut Cursor, out: &mut [std::mem::MaybeUninit<u8>]) -> Result<usize> {
+    fn transfer(&mut self, mode: i32) -> Result<i32> {
+        let status = loop {
+            // Both ranges are live, separate and bounded. zlib only reads next_in.
+            let status = {
+                if self.read {
+                    unsafe { inflate(&mut *self.stream, mode) }
+                } else {
+                    unsafe { deflate(&mut *self.stream, mode) }
+                }
+            };
+            if status != Z_NEED_DICT {
+                break status;
+            }
+            if let Err(e) = self.dictionary() {
+                self.stream.next_in = null_mut();
+                self.stream.next_out = null_mut();
+                return Err(e);
+            }
+        };
+        self.stream.next_in = null_mut();
+        self.stream.next_out = null_mut();
+        Ok(status)
+    }
+    pub(super) fn process(
+        &mut self,
+        data: &[u8],
+        c: &mut Cursor,
+        out: &mut [std::mem::MaybeUninit<u8>],
+    ) -> Result<usize> {
         let input = &data[c.offset..];
         if !self.next_member(input)? {
             c.done = true;
@@ -177,28 +229,14 @@ impl Deflate {
         }
         let mode = if c.finish { self.finish } else { self.flush };
         let n = input.len().min(u32::MAX as usize) as u32;
+        let capacity = u32::try_from(out.len()).map_err(Error::other)?;
         self.stream.next_in = input.as_ptr().cast_mut();
         self.stream.avail_in = n;
         self.stream.next_out = out.as_mut_ptr().cast();
-        self.stream.avail_out = out.len() as u32;
-        let status = loop {
-            // Both ranges are live, separate and bounded. zlib only reads next_in.
-            let status = unsafe {
-                if self.read {
-                    inflate(&mut *self.stream, mode)
-                } else {
-                    deflate(&mut *self.stream, mode)
-                }
-            };
-            if status != Z_NEED_DICT {
-                break status;
-            }
-            self.dictionary()?
-        };
-        c.offset += (n - self.stream.avail_in) as usize;
-        let written = out.len() - self.stream.avail_out as usize;
-        self.stream.next_in = null_mut();
-        self.stream.next_out = null_mut();
+        self.stream.avail_out = capacity;
+        let status = self.transfer(mode)?;
+        let (used, written) = progress(n, capacity, &self.stream)?;
+        c.offset += used;
         match status {
             Z_STREAM_END => {
                 self.ended = true;

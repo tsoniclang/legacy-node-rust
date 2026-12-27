@@ -32,32 +32,25 @@ pub fn accountDetails(
     *homedir = h.as_str().into();
     Ok(())
 }
-fn uname(field: fn(&libc::utsname) -> &[libc::c_char]) -> io::Result<String> {
-    let mut info = std::mem::MaybeUninit::uninit();
-    // SAFETY: uname initializes info including terminated character arrays on success.
-    unsafe {
-        if libc::uname(info.as_mut_ptr()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(CStr::from_ptr(field(&info.assume_init()).as_ptr())
-            .to_string_lossy()
-            .into_owned())
-    }
+fn uname(field: fn(&rustix::system::Uname) -> &CStr) -> io::Result<String> {
+    Ok(field(&rustix::system::uname())
+        .to_string_lossy()
+        .into_owned())
 }
 pub fn kernelMachine() -> io::Result<String> {
-    uname(|u| &u.machine)
+    uname(rustix::system::Uname::machine)
 }
 pub fn releaseName() -> io::Result<String> {
-    uname(|u| &u.release)
+    uname(rustix::system::Uname::release)
 }
 pub fn versionName() -> io::Result<String> {
-    uname(|u| &u.version)
+    uname(rustix::system::Uname::version)
 }
 pub fn systemName() -> io::Result<String> {
-    uname(|u| &u.sysname)
+    uname(rustix::system::Uname::sysname)
 }
 pub fn machineName() -> io::Result<String> {
-    uname(|u| &u.nodename)
+    uname(rustix::system::Uname::nodename)
 }
 pub fn loadAverages() -> io::Result<Vec<f64>> {
     let mut values = vec![0.; 3];
@@ -68,26 +61,21 @@ pub fn loadAverages() -> io::Result<Vec<f64>> {
     Ok(values)
 }
 pub fn processPriority(pid: i32) -> io::Result<i32> {
-    // SAFETY: errno belongs to this thread. Clear it to distinguish a valid priority of -1.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        let p = libc::__errno_location();
-        #[cfg(target_os = "macos")]
-        let p = libc::__error();
-        *p = 0;
-        let value = libc::getpriority(libc::PRIO_PROCESS, pid as _);
-        if value == -1 && *p != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(value)
+    if pid < 0 {
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
     }
+    Ok(rustix::process::getpriority_process(
+        rustix::process::Pid::from_raw(pid),
+    )?)
 }
 pub fn setProcessPriority(pid: i32, priority: i32) -> io::Result<()> {
-    // SAFETY: scalar process ID and priority only.
-    if unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as _, priority) } != 0 {
-        return Err(io::Error::last_os_error());
+    if pid < 0 {
+        return Err(io::Error::from_raw_os_error(libc::ESRCH));
     }
-    Ok(())
+    Ok(rustix::process::setpriority_process(
+        rustix::process::Pid::from_raw(pid),
+        priority,
+    )?)
 }
 pub struct NetworkRow {
     index: u32,
@@ -125,31 +113,59 @@ fn address(a: *const libc::sockaddr) -> Option<(String, i32, Option<u32>)> {
     if a.is_null() {
         return None;
     }
-    // SAFETY: private caller passes live getifaddrs addresses. The family determines the record.
-    unsafe {
-        match (*a).sa_family as i32 {
-            libc::AF_INET => Some((
-                Ipv4Addr::from(
-                    (*a.cast::<libc::sockaddr_in>())
-                        .sin_addr
-                        .s_addr
-                        .to_ne_bytes(),
-                )
-                .to_string(),
-                4,
-                None,
-            )),
-            libc::AF_INET6 => {
-                let ip = &*a.cast::<libc::sockaddr_in6>();
-                Some((
-                    Ipv6Addr::from(ip.sin6_addr.s6_addr).to_string(),
-                    6,
-                    Some(ip.sin6_scope_id),
-                ))
-            }
-            _ => None,
+    // The getifaddrs chain keeps these addresses live. Darwin may shorten
+    // a netmask, so never create a full reference to a short record.
+    let family = unsafe { (*a).sa_family } as i32;
+    #[cfg(target_os = "macos")]
+    {
+        let len = unsafe { (*a).sa_len } as usize;
+        // The chain lends exactly sa_len bytes. A compact netmask omits trailing zeros.
+        let bytes = unsafe { std::slice::from_raw_parts(a.cast::<u8>(), len) };
+        if family == libc::AF_INET && len < size_of::<libc::sockaddr_in>() {
+            let mask = mask_bytes::<4>(bytes, std::mem::offset_of!(libc::sockaddr_in, sin_addr));
+            return Some((Ipv4Addr::from(mask).to_string(), 4, None));
+        }
+        if family == libc::AF_INET6 && len < size_of::<libc::sockaddr_in6>() {
+            let mask = mask_bytes::<16>(bytes, std::mem::offset_of!(libc::sockaddr_in6, sin6_addr));
+            return Some((Ipv6Addr::from(mask).to_string(), 6, Some(0)));
         }
     }
+    match family {
+        libc::AF_INET => Some((
+            Ipv4Addr::from(
+                unsafe { (*a.cast::<libc::sockaddr_in>()).sin_addr }
+                    .s_addr
+                    .to_ne_bytes(),
+            )
+            .to_string(),
+            4,
+            None,
+        )),
+        libc::AF_INET6 => {
+            let ip = unsafe { &*a.cast::<libc::sockaddr_in6>() };
+            Some((
+                Ipv6Addr::from(ip.sin6_addr.s6_addr).to_string(),
+                6,
+                Some(ip.sin6_scope_id),
+            ))
+        }
+        _ => None,
+    }
+}
+#[cfg(any(test, target_os = "macos"))]
+fn mask_bytes<const N: usize>(record: &[u8], offset: usize) -> [u8; N] {
+    let mut result = [0; N];
+    if let Some(bytes) = record.get(offset..) {
+        let n = N.min(bytes.len());
+        result[..n].copy_from_slice(&bytes[..n]);
+    }
+    result
+}
+#[test]
+fn compact_masks() {
+    assert_eq!(mask_bytes::<4>(&[0, 0, 255, 128], 2), [255, 128, 0, 0]);
+    assert_eq!(mask_bytes::<16>(&[], 8), [0; 16]);
+    assert_eq!(mask_bytes::<4>(&[1, 2, 3, 4, 5], 0), [1, 2, 3, 4]);
 }
 fn interface_addresses(row: &libc::ifaddrs) -> Option<(String, String, i32, Option<u32>)> {
     let (addr, version, zone) = address(row.ifa_addr)?;
@@ -157,33 +173,42 @@ fn interface_addresses(row: &libc::ifaddrs) -> Option<(String, String, i32, Opti
     Some((addr, mask, version, zone))
 }
 
+struct Interfaces(std::ptr::NonNull<libc::ifaddrs>);
+impl Drop for Interfaces {
+    fn drop(&mut self) {
+        // This head owns the full chain returned by getifaddrs.
+        unsafe { libc::freeifaddrs(self.0.as_ptr()) }
+    }
+}
 pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<NetworkRow>> {
-    let mut start = std::ptr::null_mut();
+    let mut start = std::mem::MaybeUninit::uninit();
     let mut rows = vec![];
     names.clear();
     let mut mac = std::collections::HashMap::new();
     // SAFETY: getifaddrs owns the linked records until freeifaddrs. Copy names and addresses before freeing.
-    unsafe {
-        if libc::getifaddrs(&mut start) != 0 {
+    {
+        unsafe extern "C" {
+            safe fn getifaddrs(out: &mut std::mem::MaybeUninit<*mut libc::ifaddrs>) -> i32;
+        }
+        if getifaddrs(&mut start) != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut next = start;
-        while let Some(row) = next.as_ref() {
+        let Some(head) = std::ptr::NonNull::new(unsafe { start.assume_init() }) else {
+            return Ok(rows);
+        };
+        let chain = Interfaces(head);
+        let mut next = chain.0.as_ptr();
+        while let Some(row) = unsafe { next.as_ref() } {
             next = row.ifa_next;
             let active = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
-            if row.ifa_flags & active != active {
+            if row.ifa_name.is_null() || row.ifa_flags & active != active {
                 continue;
             }
-            let name = CStr::from_ptr(row.ifa_name).to_string_lossy().into_owned();
+            let name = unsafe { CStr::from_ptr(row.ifa_name) }
+                .to_string_lossy()
+                .into_owned();
             if let Some(bytes) = hardware(row.ifa_addr) {
-                mac.insert(
-                    name.clone(),
-                    bytes
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<Vec<_>>()
-                        .join(":"),
-                );
+                mac.insert(name.clone(), hardware_text(bytes));
             }
             let Some((addr, mask, version, zone)) = interface_addresses(row) else {
                 continue;
@@ -205,7 +230,6 @@ pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<
                 zone,
             })
         }
-        libc::freeifaddrs(start);
     }
     for r in &mut rows {
         r.hardware = mac
@@ -215,51 +239,43 @@ pub fn networkSnapshot(names: &mut Vec<tsonic_runtime::Text>) -> io::Result<Vec<
     }
     Ok(rows)
 }
+fn hardware_text(bytes: [u8; 6]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
 fn hardware(a: *const libc::sockaddr) -> Option<[u8; 6]> {
     // SAFETY: the live getifaddrs link address contains the indicated number of bytes.
-    unsafe {
-        #[cfg(target_os = "linux")]
-        {
-            if a.as_ref()?.sa_family as i32 != libc::AF_PACKET {
-                return None;
-            }
-            let s = &*a.cast::<libc::sockaddr_ll>();
-            if s.sll_halen != 6 {
-                return None;
-            }
-            s.sll_addr[..6].try_into().ok()
+    #[cfg(target_os = "linux")]
+    {
+        if unsafe { a.as_ref() }?.sa_family as i32 != libc::AF_PACKET {
+            return None;
         }
-        #[cfg(target_os = "macos")]
-        {
-            if a.as_ref()?.sa_family as i32 != libc::AF_LINK {
-                return None;
-            }
-            let s = &*a.cast::<libc::sockaddr_dl>();
-            if s.sdl_alen != 6 {
-                return None;
-            }
-            let offset = std::mem::offset_of!(libc::sockaddr_dl, sdl_data) + s.sdl_nlen as usize;
-            if offset + 6 > s.sdl_len as usize {
-                return None;
-            }
-            Some(
-                a.cast::<u8>()
-                    .add(offset)
-                    .cast::<[u8; 6]>()
-                    .read_unaligned(),
-            )
+        let s = unsafe { &*a.cast::<libc::sockaddr_ll>() };
+        if s.sll_halen != 6 {
+            return None;
         }
+        s.sll_addr[..6].try_into().ok()
     }
-}
-#[cfg(target_os = "linux")]
-fn memory() -> io::Result<libc::sysinfo> {
-    let mut s = std::mem::MaybeUninit::uninit();
-    // SAFETY: sysinfo initializes the whole record on success.
-    unsafe {
-        if libc::sysinfo(s.as_mut_ptr()) != 0 {
-            return Err(io::Error::last_os_error());
+    #[cfg(target_os = "macos")]
+    {
+        if a.is_null() {
+            return None;
         }
-        Ok(s.assume_init())
+        // A link address is variable-sized. Only read fields covered by its length.
+        let len = unsafe { (*a).sa_len } as usize;
+        let record = unsafe { std::slice::from_raw_parts(a.cast::<u8>(), len) };
+        use std::mem::offset_of;
+        if *record.get(offset_of!(libc::sockaddr_dl, sdl_family))? as i32 != libc::AF_LINK
+            || *record.get(offset_of!(libc::sockaddr_dl, sdl_alen))? != 6
+        {
+            return None;
+        }
+        let offset = offset_of!(libc::sockaddr_dl, sdl_data)
+            + *record.get(offset_of!(libc::sockaddr_dl, sdl_nlen))? as usize;
+        record.get(offset..offset + 6)?.try_into().ok()
     }
 }
 #[cfg(target_os = "linux")]
@@ -275,17 +291,17 @@ pub fn freeMemory() -> io::Result<i64> {
             return Ok(bytes);
         }
     }
-    let s = memory()?;
+    let s = rustix::system::sysinfo();
     Ok((s.freeram * s.mem_unit as u64) as i64)
 }
 #[cfg(target_os = "linux")]
 pub fn totalMemory() -> io::Result<i64> {
-    let s = memory()?;
+    let s = rustix::system::sysinfo();
     Ok((s.totalram * s.mem_unit as u64) as i64)
 }
 #[cfg(target_os = "linux")]
 pub fn systemUptime() -> f64 {
-    crate::process::clock(libc::CLOCK_BOOTTIME).as_secs_f64()
+    crate::process::clock(rustix::time::ClockId::Boottime).as_secs_f64()
 }
 #[cfg(target_os = "linux")]
 pub fn cpuSnapshot(
@@ -295,8 +311,7 @@ pub fn cpuSnapshot(
 ) -> io::Result<()> {
     let cpu = std::fs::read_to_string("/proc/cpuinfo")?;
     let stats = std::fs::read_to_string("/proc/stat")?;
-    // SAFETY: sysconf takes a scalar selector.
-    let scale = 1000. / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+    let scale = 1000. / rustix::param::clock_ticks_per_second() as f64;
     models.clear();
     speeds.clear();
     times.clear();
