@@ -191,7 +191,7 @@ pin against its exact revision, independently of the current checkout.
 | `test/platform/stream-release.ts` | Check stream shutdown and pending transform operations. |
 | `test/platform/timer-release.out` | Expected output for `timer-release.ts`. |
 | `test/platform/timer-release.ts` | Release an outstanding timer wait. |
-| `test/structure.mjs` | Verify the file inventory, pins, module units and source limits. |
+| `test/architecture/structure.mjs` | Verify the file inventory, pins, module units and source limits. |
 
 ## 3. Native rules
 
