@@ -74,5 +74,5 @@ function more(name: string, label: string): string {
         || name === "iso-ir-149" || name === "korean" || name === "ks_c_5601-1987"
         || name === "ks_c_5601-1989" || name === "ksc5601" || name === "ksc_5601"
         || name === "windows-949") return "euc-kr";
-    throw new Error("ERR_ENCODING_NOT_SUPPORTED: The encoding " + label + " is not supported");
+    throw new Error(`ERR_ENCODING_NOT_SUPPORTED: The "${label}" encoding is not supported`);
 }

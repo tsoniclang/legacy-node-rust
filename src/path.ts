@@ -63,7 +63,8 @@ export function parse(path: string): ParsedPath {
     }
     const start = partStart(path, end);
     const base = path.slice(start, end);
-    const ext = extensionOf(base);
+    // Node's POSIX parser counts the root slash when testing for a bare "..".
+    const ext = absolute && start === (path.start.next() ?? path.end) && base === ".." ? "." : extensionOf(base);
     let name = base;
     if (!ext.isEmpty) {
         const dot = base.findLast(".");
