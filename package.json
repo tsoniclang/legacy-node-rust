@@ -1,0 +1,22 @@
+{
+  "name": "@tsonic/node-rust",
+  "version": "0.3.0",
+  "license": "MIT",
+  "type": "module",
+  "publishConfig": { "access": "public" },
+  "files": [
+    "src",
+    "docs/differences.md",
+    "tsonic.json",
+    "Cargo.toml",
+    "build.rs",
+    "native/nghttp2/lib",
+    "native/nghttp2/COPYING"
+  ],
+  "description": "Tsonic Node APIs for Rust.",
+  "scripts": {
+    "prepare:http2": "node native/prepare.mjs",
+    "prepack": "npm run prepare:http2",
+    "check:structure": "node test/structure.mjs"
+  }
+}

@@ -1,0 +1,50 @@
+[package]
+name = "node-rust"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/native.rs"
+
+[dependencies]
+errno = "0.3"
+tsonic_runtime = { path = "../rust/runtime" }
+libc = "0.2"
+idna = { version = "1.1", optional = true }
+socket2 = { optional = true, version = "0.6", features = ["all"] }
+c-ares = { version = "13.1", optional = true, features = ["vendored", "build-cmake"] }
+openssl = { version = "0.10", optional = true }
+openssl-sys = { version = "0.9", optional = true }
+foreign-types = { version = "0.3", optional = true }
+httpdate = { version = "1", optional = true }
+
+zeroize = { version="1", optional=true }
+libz-sys = { version = "1.1", optional = true }
+brotli = { version = "8", optional = true }
+zstd-safe = { version = "7", optional = true }
+encoding_rs = { version = "0.8", optional = true }
+unicode-width = { version = "0.2", optional = true }
+rustix = {version = "1", features = ["net","event","fs","process","thread","system","param","time","termios"]}
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
+[features]
+default = []
+url = ["dep:idna"]
+util = ["dep:encoding_rs"]
+readline = ["dep:encoding_rs", "dep:unicode-width"]
+sockets = ["dep:socket2"]
+tls = ["sockets", "dep:openssl", "dep:openssl-sys", "dep:foreign-types"]
+crypto = ["dep:openssl", "dep:openssl-sys", "dep:foreign-types", "dep:zeroize"]
+dns = ["sockets", "dep:c-ares"]
+dgram = ["sockets"]
+net = ["tls"]
+http = ["tls", "dep:httpdate"]
+https = ["http", "crypto"]
+http2 = ["http", "dep:cc"]
+zlib = ["dep:libz-sys", "dep:brotli", "dep:zstd-safe"]
+worker_threads = []
