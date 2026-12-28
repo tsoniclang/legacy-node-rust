@@ -191,8 +191,7 @@ pin against its exact revision, independently of the current checkout.
 | `test/platform/stream-release.ts` | Check stream shutdown and pending transform operations. |
 | `test/platform/timer-release.out` | Expected output for `timer-release.ts`. |
 | `test/platform/timer-release.ts` | Release an outstanding timer wait. |
-| `test/architecture/native/approved.tsv` | Record exact source approvals and their reasons. |
-| `test/architecture/native/remaining.tsv` | Freeze the unapproved source inventory. |
+| `test/architecture/native-files.test.mjs` | Check the frozen and approved native inventories. |
 | `test/architecture/structure.mjs` | Verify the file inventory, pins, module units and source limits. |
 
 ## 3. Native rules
@@ -353,23 +352,16 @@ compiler to build the static library with hidden symbols only for
 
 ### Source and dependency checks
 
-Use the shared source check in `libs/test/architecture/native.mjs`.
-Run `npm run check:native` with the libraries repository next to this
-one or set `TSONIC_LIBS` to that checkout. Freeze unapproved content by
-digest and line count. Never admit a new entry in the replacement list.
-The publication check rejects remaining files shipped by this package.
-
-Run the native source check from the architecture test. Inventory tracked
-and unignored new files across the repository, including tests. Compare
-each C#, Rust and Mojo source against one of two disjoint lists under
-`test/architecture/native/`. The approved list starts empty. A future
-entry must name its exact file, purpose, reason ets cannot implement it
-and the recorded approval of all three core reviewers. The replacement
-list records the existing paths and line counts. It can only shrink.
-Check it against the base revision so a new path or a raised limit cannot
-pass by being added to the list. Require the recorded count to match the
-file. Report missing, unexpected and changed files. Reject handwritten C.
-Compiler output in ignored build directories is outside the inventory.
+Run `npm run check:native` with the shared compiler checkout beside this
+repository or set `TSONIC_ROOT` to that checkout. The test in
+`test/architecture/native-files.test.mjs` calls `checkNativeFiles` from
+the compiler's `test/architecture/native-files.mjs` under LLD 12.
+It holds two literal lists covering the entire repository, including
+tests. Approved rows require the decision of all three core reviewers.
+The list starts empty. Remaining rows freeze unapproved files by path,
+physical line count and SHA-256. Remove a row with its file or move it
+to approved after a decision. Never add a remaining row. Reject C.
+Before publication reject any remaining file in the package payload.
 
 List the direct and indirect dependencies of each shipping configuration.
 Check package identity, provenance and resolved version against the
