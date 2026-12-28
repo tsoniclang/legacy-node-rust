@@ -15,8 +15,10 @@
   ],
   "description": "Tsonic Node APIs for Rust.",
   "scripts": {
+    "check:native": "node test/architecture/native-files.test.mjs",
+    "prepublishOnly": "node test/architecture/native-files.test.mjs --publish",
     "prepare:http2": "node native/prepare.mjs",
     "prepack": "npm run prepare:http2",
-    "check:structure": "node test/architecture/structure.mjs"
+    "check:structure": "node test/architecture/native-files.test.mjs && node test/architecture/structure.mjs"
   }
 }
