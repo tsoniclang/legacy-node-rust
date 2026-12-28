@@ -191,6 +191,8 @@ pin against its exact revision, independently of the current checkout.
 | `test/platform/stream-release.ts` | Check stream shutdown and pending transform operations. |
 | `test/platform/timer-release.out` | Expected output for `timer-release.ts`. |
 | `test/platform/timer-release.ts` | Release an outstanding timer wait. |
+| `test/architecture/native/approved.tsv` | Record exact source approvals and their reasons. |
+| `test/architecture/native/remaining.tsv` | Freeze the unapproved source inventory. |
 | `test/architecture/structure.mjs` | Verify the file inventory, pins, module units and source limits. |
 
 ## 3. Native rules
@@ -350,6 +352,12 @@ compiler to build the static library with hidden symbols only for
 ## 6. Tests
 
 ### Source and dependency checks
+
+Use the shared source check in `libs/test/architecture/native.mjs`.
+Run `npm run check:native` with the libraries repository next to this
+one or set `TSONIC_LIBS` to that checkout. Freeze unapproved content by
+digest and line count. Never admit a new entry in the replacement list.
+The publication check rejects remaining files shipped by this package.
 
 Run the native source check from the architecture test. Inventory tracked
 and unignored new files across the repository, including tests. Compare
