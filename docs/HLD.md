@@ -1,5 +1,22 @@
 # node-rust
 
+## Rules for the native source transition
+
+Use one source in ets for runtime and library operations with the same
+contract. Compile it to each target and use the target's own operations
+where they meet the contract. Share a Rust host operation only after
+individual approval when the target lacks it. Exclude TLS transport.
+Keep plain HTTP and reject a secure transport before connecting, including
+after a redirect. The error is `ERR_TLS_UNAVAILABLE: TLS is not part of the library`.
+
+Descriptions of existing handwritten providers below record the migration
+baseline. They grant no approval for additional native code. Retire these
+providers as their checked replacements pass behavior and cost comparisons.
+Only project code and target-owner dependencies are admissible. Review
+indirect dependencies individually. No new C implementation or binding is
+permitted. Every handwritten C#, Rust or Mojo file and function needs
+explicit core approval, including tests.
+
 The [common contract](https://github.com/tsoniclang/node-js/blob/main/docs/scope.md) defines the public modules. The Rust package takes its Tsonic sources and native facts from node-mojo. The form manifest identifies the source revision and the files reused unchanged. The package is under development.
 
 ## Responsibilities

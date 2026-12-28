@@ -349,6 +349,25 @@ compiler to build the static library with hidden symbols only for
 
 ## 6. Tests
 
+### Source and dependency checks
+
+Run the native source check from the architecture test. Inventory tracked
+and unignored new files across the repository, including tests. Compare
+each C#, Rust and Mojo source against one of two disjoint lists under
+`test/architecture/native/`. The approved list starts empty. A future
+entry must name its exact file, purpose, reason ets cannot implement it
+and the recorded approval of all three core reviewers. The replacement
+list records the existing paths and line counts. It can only shrink.
+Check it against the base revision so a new path or a raised limit cannot
+pass by being added to the list. Require the recorded count to match the
+file. Report missing, unexpected and changed files. Reject handwritten C.
+Compiler output in ignored build directories is outside the inventory.
+
+List the direct and indirect dependencies of each shipping configuration.
+Check package identity, provenance and resolved version against the
+approved graph, including native artifacts outside the package manager.
+An unrecognized dependency or missing evidence fails verification.
+
 ### Contract checks
 
 Run the installed node-js clients for every row. Compare output, failure
