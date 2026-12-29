@@ -65,7 +65,7 @@ export function rootOf(path: string): Root {
     if (isSeparator(first)) {
         if (!isSeparator(second.code)) return new Root("", second, true);
         const share = shareOf(path);
-        if (share === null) return new Root("", path.start, true);
+        if (share === null) return new Root("", second, true);
         if (share.server !== "." && share.server !== "?") {
             return new Root("\\\\" + share.server + "\\" + share.name, share.end, true);
         }
